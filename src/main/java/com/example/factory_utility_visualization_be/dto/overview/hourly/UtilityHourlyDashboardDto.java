@@ -21,6 +21,10 @@ public record UtilityHourlyDashboardDto(
 
 		// true = some electricity hour has kWh but no tariff version
 		// (its yesterdayUsd / todayUsd is null, not 0)
-		boolean priceMissing
+		boolean priceMissing,
+
+		// Khung giờ (cao điểm / thấp điểm / bình thường) 24 giờ của HÔM NAY;
+		// rỗng khi hôm nay không có bảng giá
+		List<HourlyTouBandDto> touBands
 ) {
 }
