@@ -15,32 +15,26 @@ import java.util.List;
  */
 public interface PowerUsageRepo extends JpaRepository<DummyEntity, Long> {
 
-	// Energy consumption per fac / SOLAR flag / purpose cabinet / hour. A
+	// Energy consumption per fac / SOLAR flag / grid meter / hour. A
 	// History_Main row holds the consumption of the hour ENDING at pick_at, so
 	// hourAt = pick_at hour - 1h (same as /series/history COUNTER); the caller
 	// shifts fromTs/toTs by +1h. Same filters as the KVH daily data: a
 	// box_device_id with any box_id = 'SOLAR' channel is SOLAR, every other
-	// one is grid; MTD = 'MTD' and value > 0. purposeKey = 'FAC|BOX_ID'
-	// (upper case) when the device has a channel listed in :purposeKeys, else
-	// NULL. Para rows are deduplicated so duplicates do not double count.
+	// one is grid; MTD = 'MTD' and value > 0. boxDeviceId = the grid meter
+	// (classified by ElectricBoxCategoryService), NULL for SOLAR rows (summed
+	// per fac). Para rows are deduplicated so duplicates do not double count.
 	// :excludedMeters (upper-case box_device_id, never empty) are skipped.
 	@Query(value = """
 			WITH DeviceMap AS (
 			    SELECT
 			        d.box_device_id,
 			        MAX(d.fac) AS fac,
-			        MAX(CASE WHEN d.box_key = 'SOLAR' THEN 1 ELSE 0 END) AS is_solar,
-			        MAX(CASE WHEN d.purpose_key IN (:purposeKeys) THEN d.purpose_key END) AS purpose_key
+			        MAX(CASE WHEN d.box_key = 'SOLAR' THEN 1 ELSE 0 END) AS is_solar
 			    FROM (
 			        SELECT
 			            ch.box_device_id,
 			            sc.fac,
-			            UPPER(LTRIM(RTRIM(ISNULL(ch.box_id, '')))) AS box_key,
-			            CONCAT(
-			                UPPER(LTRIM(RTRIM(ISNULL(sc.fac, '')))),
-			                '|',
-			                UPPER(LTRIM(RTRIM(ISNULL(ch.box_id, ''))))
-			            ) AS purpose_key
+			            UPPER(LTRIM(RTRIM(ISNULL(ch.box_id, '')))) AS box_key
 			        FROM dbo.F2_Utility_Scada_Channel ch
 			        INNER JOIN dbo.F2_Utility_Scada sc
 			                ON sc.scada_id = ch.scada_id
@@ -58,14 +52,14 @@ public interface PowerUsageRepo extends JpaRepository<DummyEntity, Long> {
 			SELECT
 			    e.fac                              AS fac,
 			    e.is_solar                         AS solar,
-			    e.purpose_key                      AS purposeKey,
+			    e.meter_id                         AS boxDeviceId,
 			    e.hour_at                          AS hourAt,
 			    CAST(SUM(e.kwh) AS DECIMAL(19, 4)) AS kwh
 			FROM (
 			    SELECT
 			        dm.fac,
 			        dm.is_solar,
-			        dm.purpose_key,
+			        CASE WHEN dm.is_solar = 1 THEN NULL ELSE dm.box_device_id END AS meter_id,
 			        DATEADD(HOUR, DATEDIFF(HOUR, 0, hi.pick_at) - 1, 0) AS hour_at,
 			        CAST(hi.[value] AS DECIMAL(19, 6))                  AS kwh
 			    FROM dbo.F2_Utility_Para_History_Main hi
@@ -79,12 +73,11 @@ public interface PowerUsageRepo extends JpaRepository<DummyEntity, Long> {
 			      AND hi.[value] > 0
 			      AND ISNULL(hi.MTD, '') = 'MTD'
 			) e
-			GROUP BY e.fac, e.is_solar, e.purpose_key, e.hour_at
+			GROUP BY e.fac, e.is_solar, e.meter_id, e.hour_at
 			ORDER BY e.hour_at
 			""", nativeQuery = true)
 	List<PowerUsageHourProjection> findHourlyEnergy(
 			@Param("energyName") String energyName,
-			@Param("purposeKeys") List<String> purposeKeys,
 			@Param("excludedMeters") List<String> excludedMeters,
 			@Param("fromTs") LocalDateTime fromTs,
 			@Param("toTs") LocalDateTime toTs

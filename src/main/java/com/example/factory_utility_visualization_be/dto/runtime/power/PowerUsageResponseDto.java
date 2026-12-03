@@ -21,8 +21,11 @@ public record PowerUsageResponseDto(
 		// period=day|month only
 		@JsonInclude(JsonInclude.Include.NON_NULL) Forecast forecast,
 		List<Factory> byFactory,
-		// compressed air cabinets (grid kWh)
+		// grid kWh by use category (ElectricBoxCategoryService, sheet
+		// ElectricBoxUse): MACHINING, HEAT_FURNACE, AIR_COND, COMPRESSED_AIR,
+		// LIGHTING, OTHER, always in this order (zeros when no meter)
 		List<Purpose> byPurpose,
+		// true = the meter category file is loaded
 		boolean purposeConfigured,
 		// kWh of every hour with data; grid of hours without a tariff version
 		// in band UNPRICED (rate / usd null), see priceMissing
@@ -60,6 +63,8 @@ public record PowerUsageResponseDto(
 			BigDecimal changePct
 	) {}
 
+	// sharePct = kwh / grid kWh of the period; byFactory: fac -> meters
+	// (kWh desc), only meters with kWh in the current or previous period
 	public record Purpose(
 			String code,
 			String name,
@@ -67,7 +72,27 @@ public record PowerUsageResponseDto(
 			BigDecimal kwh,
 			BigDecimal prevKwh,
 			BigDecimal changePct,
-			List<BigDecimal> last7
+			BigDecimal sharePct,
+			List<BigDecimal> last7,
+			List<PurposeFactory> byFactory
+	) {}
+
+	public record PurposeFactory(
+			String facId,
+			BigDecimal kwh,
+			BigDecimal prevKwh,
+			BigDecimal changePct,
+			List<PurposeMeter> meters
+	) {}
+
+	// label = cabinet name (Excel "Box"); costCenter null when not set
+	public record PurposeMeter(
+			String boxDeviceId,
+			String label,
+			String costCenter,
+			BigDecimal kwh,
+			BigDecimal prevKwh,
+			BigDecimal changePct
 	) {}
 
 	// band: HIGH_PEAK | NORMAL | LOW_PEAK | SOLAR

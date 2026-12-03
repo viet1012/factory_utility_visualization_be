@@ -9,8 +9,8 @@ public interface PowerUsageHourProjection {
 	// 1 = SOLAR box, 0 = grid / main meter
 	Integer getSolar();
 
-	// 'FAC|BOX_ID' of a purpose cabinet (e.g. compressed air), else null
-	String getPurposeKey();
+	// grid meter box_device_id; null for SOLAR rows
+	String getBoxDeviceId();
 
 	// start of the hour the consumption belongs to
 	LocalDateTime getHourAt();

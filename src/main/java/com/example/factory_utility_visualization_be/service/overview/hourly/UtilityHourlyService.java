@@ -7,6 +7,8 @@ import com.example.factory_utility_visualization_be.repository.overview.hourly.U
 import com.example.factory_utility_visualization_be.service.runtime.ElectricityPricingService;
 import com.example.factory_utility_visualization_be.service.runtime.ElectricityPricingService.Money;
 import com.example.factory_utility_visualization_be.service.runtime.ElectricityPricingService.Pricing;
+import com.example.factory_utility_visualization_be.service.runtime.TouTariffService.TouBand;
+import com.example.factory_utility_visualization_be.service.runtime.TouTariffService.TouShare;
 import com.example.factory_utility_visualization_be.service.util.FacilityValidator;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -18,6 +20,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -131,8 +134,12 @@ public class UtilityHourlyService {
 		// MAPPING ELECTRICITY
 		// ========================================================
 
+		// bảng giá đọc 1 lần cho cả USD và khung giờ hôm nay
+		final Optional<Pricing> pricing =
+				pricingService.load();
+
 		final EnergyCompare electricity =
-				mapEnergy(electricityRows, yesterday, today);
+				mapEnergy(electricityRows, yesterday, today, pricing);
 
 
 		// ========================================================
@@ -156,8 +163,61 @@ public class UtilityHourlyService {
 				List.copyOf(sensorSplit.water()),
 				List.copyOf(sensorSplit.air()),
 
-				electricity.priceMissing()
+				electricity.priceMissing(),
+
+				touBands(today, pricing)
 		);
+	}
+
+
+	// ============================================================
+	// TOU BANDS OF TODAY
+	//
+	// Cùng nguồn với USD (Pricing.shares): mỗi giờ lấy band chiếm
+	// phần lớn nhất của giờ; bằng nhau -> HIGH_PEAK > LOW_PEAK > NORMAL
+	// (giờ chuyển khung vẫn được đánh dấu).
+	// ============================================================
+
+	private List<HourlyTouBandDto> touBands(LocalDate day, Optional<Pricing> pricing) {
+
+		if (pricing.isEmpty() || !pricing.get().priced(day)) {
+			return List.of();
+		}
+
+		final List<HourlyTouBandDto> result =
+				new ArrayList<>(24);
+
+		for (int hour = 0; hour < 24; hour++) {
+
+			final Map<TouBand, BigDecimal> byBand =
+					new EnumMap<>(TouBand.class);
+
+			for (TouShare share : pricing.get().shares(day.atTime(hour, 0))) {
+				byBand.merge(share.band(), share.fraction(), BigDecimal::add);
+			}
+
+			TouBand best = null;
+			BigDecimal bestFraction = BigDecimal.ZERO;
+
+			for (TouBand band : List.of(TouBand.HIGH_PEAK, TouBand.LOW_PEAK, TouBand.NORMAL)) {
+				final BigDecimal fraction = byBand.get(band);
+
+				if (fraction != null && fraction.compareTo(bestFraction) > 0) {
+					best = band;
+					bestFraction = fraction;
+				}
+			}
+
+			if (best != null) {
+				result.add(new HourlyTouBandDto(
+						hour,
+						best.name(),
+						bestFraction.setScale(4, RoundingMode.HALF_UP).doubleValue()
+				));
+			}
+		}
+
+		return List.copyOf(result);
 	}
 
 
@@ -253,15 +313,13 @@ public class UtilityHourlyService {
 	private EnergyCompare mapEnergy(
 			List<HourlyEnergyProjection> rows,
 			LocalDate yesterday,
-			LocalDate today
+			LocalDate today,
+			Optional<Pricing> pricing
 	) {
 
 		if (rows == null || rows.isEmpty()) {
 			return new EnergyCompare(List.of(), false);
 		}
-
-		final Optional<Pricing> pricing =
-				pricingService.load();
 
 		// hour -> day -> value
 		final Map<Integer, Map<LocalDate, HourValue>> byHour =
