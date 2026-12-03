@@ -28,7 +28,6 @@ import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -64,20 +63,9 @@ public class PowerUsageCalculator {
 
 	private static final int LAST_DAYS = 7;
 
-	// compressed air electricity cabinets: fac + box_id
-	private static final List<PurposeCabinet> AIR_CABINETS = List.of(
-			new PurposeCabinet("Fac_B", "ACP"),
-			new PurposeCabinet("Fac_B", "ACP1"),
-			new PurposeCabinet("Fac_B", "DB-COMP"),
-			new PurposeCabinet("Fac_C", "ACP-1")
-	);
-
-	private static final List<String> AIR_CABINET_KEYS = AIR_CABINETS.stream()
-			.map(PurposeCabinet::key)
-			.toList();
-
 	private final PowerUsageRepo repo;
 	private final ElectricityPricingService pricingService;
+	private final ElectricBoxCategoryService categoryService;
 
 	private enum Band {
 		HIGH_PEAK,
@@ -103,8 +91,8 @@ public class PowerUsageCalculator {
 	private static final class HourUsage {
 		// grid + solar per fac
 		private final Map<String, BigDecimal> totalByFac = new HashMap<>();
-		// grid kWh per purpose cabinet key
-		private final Map<String, BigDecimal> gridByPurpose = new HashMap<>();
+		// grid kWh per meter
+		private final Map<MeterKey, BigDecimal> gridByMeter = new HashMap<>();
 		private BigDecimal grid = BigDecimal.ZERO;
 		private BigDecimal solar = BigDecimal.ZERO;
 
@@ -113,14 +101,18 @@ public class PowerUsageCalculator {
 		}
 	}
 
-	private record PurposeCabinet(String fac, String boxId) {
-		// same shape as purpose_key in PowerUsageRepo.findHourlyEnergy
-		String key() {
-			return fac.toUpperCase(Locale.ROOT) + "|" + boxId.toUpperCase(Locale.ROOT);
-		}
+	// one grid meter (History_Main box_device_id) of a fac
+	private record MeterKey(String fac, String boxDeviceId) {
+	}
 
-		String code() {
-			return "COMPRESSED_AIR_" + fac.toUpperCase(Locale.ROOT) + "_" + boxId.toUpperCase(Locale.ROOT);
+	// kWh of one meter: current / previous period, last 7 days
+	private static final class MeterSums {
+		private BigDecimal current = BigDecimal.ZERO;
+		private BigDecimal previous = BigDecimal.ZERO;
+		private final BigDecimal[] days = new BigDecimal[LAST_DAYS];
+
+		private MeterSums() {
+			java.util.Arrays.fill(days, BigDecimal.ZERO);
 		}
 	}
 
@@ -188,7 +180,7 @@ public class PowerUsageCalculator {
 						: null,
 				byFactory(hours, current, previous, kwh),
 				byPurpose(hours, current, previous, last7First),
-				true,
+				categoryService.configured(),
 				supplyMix,
 				last7(hours, last7First),
 				priceMissing
@@ -208,7 +200,7 @@ public class PowerUsageCalculator {
 
 		// rows are stamped at the end of their hour
 		List<PowerUsageHourProjection> rows = repo.findHourlyEnergy(
-				ENERGY_NAME, AIR_CABINET_KEYS, pricingService.excludedMeterKeys(),
+				ENERGY_NAME, pricingService.excludedMeterKeys(),
 				from.plusHours(1), to.plusHours(1));
 
 		for (PowerUsageHourProjection row : rows) {
@@ -226,8 +218,9 @@ public class PowerUsageCalculator {
 			} else {
 				usage.grid = usage.grid.add(row.getKwh());
 
-				if (row.getPurposeKey() != null) {
-					usage.gridByPurpose.merge(row.getPurposeKey(), row.getKwh(), BigDecimal::add);
+				if (row.getBoxDeviceId() != null && !row.getBoxDeviceId().isBlank()) {
+					usage.gridByMeter.merge(
+							new MeterKey(fac, row.getBoxDeviceId().trim()), row.getKwh(), BigDecimal::add);
 				}
 			}
 		}
@@ -409,39 +402,137 @@ public class PowerUsageCalculator {
 				.toList();
 	}
 
-	// one item per compressed air cabinet, in AIR_CABINETS order (zeros when
-	// the cabinet has no data)
+	/*
+	 * Grid kWh by use category (ElectricBoxCategoryService = sheet
+	 * ElectricBoxUse): one item per category except SOLAR, always in enum
+	 * order (zeros when no meter). Meters missing from the file (or marked
+	 * SOLAR there while being grid meters) count as OTHER. Each item has the
+	 * fac -> meter tree of the meters with kWh in the current or previous
+	 * period. sharePct = share of the grid kWh of the current period.
+	 */
 	private List<Purpose> byPurpose(
 			Map<LocalDateTime, HourUsage> hours,
 			Window current,
 			Window previous,
 			LocalDate last7First
 	) {
-		return AIR_CABINETS.stream()
-				.map(cabinet -> {
-					Function<HourUsage, BigDecimal> value =
-							usage -> usage.gridByPurpose.getOrDefault(cabinet.key(), BigDecimal.ZERO);
+		Map<MeterKey, MeterSums> sums = new HashMap<>();
+		BigDecimal gridKwh = BigDecimal.ZERO;
 
-					BigDecimal kwh = sumKwh(hours, current, value);
-					BigDecimal prevKwh = sumKwh(hours, previous, value);
+		for (Map.Entry<LocalDateTime, HourUsage> entry : hours.entrySet()) {
+			LocalDateTime hourAt = entry.getKey();
+			boolean inCurrent = current.contains(hourAt);
+			boolean inPrevious = previous.contains(hourAt);
+			long day = ChronoUnit.DAYS.between(last7First, hourAt.toLocalDate());
+			boolean inLast7 = day >= 0 && day < LAST_DAYS;
 
-					List<BigDecimal> last7 = new ArrayList<>(LAST_DAYS);
+			if (inCurrent) {
+				gridKwh = gridKwh.add(entry.getValue().grid);
+			}
 
-					for (int i = 0; i < LAST_DAYS; i++) {
-						last7.add(kwh(sumKwh(hours, dayWindow(last7First.plusDays(i)), value)));
-					}
+			if (!inCurrent && !inPrevious && !inLast7) {
+				continue;
+			}
 
-					return new Purpose(
-							cabinet.code(),
-							"Compressed Air " + cabinet.boxId(),
-							cabinet.fac() + " compressed air cabinet " + cabinet.boxId(),
-							kwh(kwh),
-							kwh(prevKwh),
-							changePct(kwh, prevKwh),
-							last7
-					);
-				})
-				.toList();
+			entry.getValue().gridByMeter.forEach((meter, value) -> {
+				MeterSums s = sums.computeIfAbsent(meter, key -> new MeterSums());
+
+				if (inCurrent) {
+					s.current = s.current.add(value);
+				}
+				if (inPrevious) {
+					s.previous = s.previous.add(value);
+				}
+				if (inLast7) {
+					s.days[(int) day] = s.days[(int) day].add(value);
+				}
+			});
+		}
+
+		Map<ElectricBoxCategoryService.Category, List<MeterKey>> byCategory =
+				new EnumMap<>(ElectricBoxCategoryService.Category.class);
+
+		sums.forEach((meter, s) -> byCategory
+				.computeIfAbsent(categoryOf(meter), key -> new ArrayList<>())
+				.add(meter));
+
+		List<Purpose> result = new ArrayList<>();
+
+		for (ElectricBoxCategoryService.Category category : ElectricBoxCategoryService.Category.values()) {
+			if (category == ElectricBoxCategoryService.Category.SOLAR) {
+				continue;
+			}
+
+			List<MeterKey> meters = byCategory.getOrDefault(category, List.of());
+
+			BigDecimal kwh = sum(meters.stream().map(m -> sums.get(m).current).toList());
+			BigDecimal prevKwh = sum(meters.stream().map(m -> sums.get(m).previous).toList());
+
+			List<BigDecimal> last7 = new ArrayList<>(LAST_DAYS);
+			for (int i = 0; i < LAST_DAYS; i++) {
+				final int d = i;
+				last7.add(kwh(sum(meters.stream().map(m -> sums.get(m).days[d]).toList())));
+			}
+
+			// fac -> meters with kWh in the current or previous period
+			Map<String, List<MeterKey>> byFac = new TreeMap<>();
+			meters.stream()
+					.filter(m -> sums.get(m).current.signum() != 0 || sums.get(m).previous.signum() != 0)
+					.forEach(m -> byFac.computeIfAbsent(m.fac(), key -> new ArrayList<>()).add(m));
+
+			List<PowerUsageResponseDto.PurposeFactory> factories = new ArrayList<>(byFac.size());
+
+			byFac.forEach((fac, facMeters) -> {
+				BigDecimal facKwh = sum(facMeters.stream().map(m -> sums.get(m).current).toList());
+				BigDecimal facPrev = sum(facMeters.stream().map(m -> sums.get(m).previous).toList());
+
+				List<PowerUsageResponseDto.PurposeMeter> meterDtos = facMeters.stream()
+						.sorted(Comparator
+								.comparing((MeterKey m) -> sums.get(m).current).reversed()
+								.thenComparing(MeterKey::boxDeviceId))
+						.map(m -> {
+							MeterSums s = sums.get(m);
+							var info = categoryService.of(m.boxDeviceId());
+
+							return new PowerUsageResponseDto.PurposeMeter(
+									m.boxDeviceId(),
+									info.map(ElectricBoxCategoryService.BoxCategory::label).orElse(m.boxDeviceId()),
+									info.map(ElectricBoxCategoryService.BoxCategory::costCenter).orElse(null),
+									kwh(s.current),
+									kwh(s.previous),
+									changePct(s.current, s.previous)
+							);
+						})
+						.toList();
+
+				factories.add(new PowerUsageResponseDto.PurposeFactory(
+						fac, kwh(facKwh), kwh(facPrev), changePct(facKwh, facPrev), meterDtos));
+			});
+
+			long meterCount = factories.stream().mapToLong(f -> f.meters().size()).sum();
+
+			result.add(new Purpose(
+					category.name(),
+					category.label(),
+					meterCount + " meter(s) · sheet ElectricBoxUse",
+					kwh(kwh),
+					kwh(prevKwh),
+					changePct(kwh, prevKwh),
+					sharePct(kwh, gridKwh),
+					last7,
+					factories
+			));
+		}
+
+		return result;
+	}
+
+	// category of a grid meter; unknown / SOLAR-marked grid meter -> OTHER
+	private ElectricBoxCategoryService.Category categoryOf(MeterKey meter) {
+		return categoryService.of(meter.boxDeviceId())
+				.map(ElectricBoxCategoryService.BoxCategory::category)
+				.filter(c -> c != ElectricBoxCategoryService.Category.SOLAR)
+				.orElse(ElectricBoxCategoryService.Category.OTHER);
 	}
 
 	private List<DayTotal> last7(Map<LocalDateTime, HourUsage> hours, LocalDate first) {

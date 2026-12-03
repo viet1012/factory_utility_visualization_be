@@ -1,0 +1,60 @@
+fac,box_device_id,label,category,cost_center,source
+Fac_A,DB-03_MFM384,DB-03,Machine,PRESS,Bảng tủ F2
+Fac_A,DB-04_MFM384,DB-04,Machine,PRESS,Bảng tủ F2
+Fac_A,DB-P5_MFM384,DB-P5,Machine,PRESS,Bảng tủ F2
+Fac_A,DB-P6_MFM384,DB-P6,Machine,PRESS,Bảng tủ F2
+Fac_A,DB-P7_MFM384,DB-P7,Machine,,Theo quy luật tên (gợi ý)
+Fac_A,DB-P9_MFM384,DB-P9,Machine,PRESS,Bảng tủ F2
+Fac_A,DPA-AC1-MFM384,DPA-AC1,Air cond,PRESS,Bảng tủ F2
+Fac_A,DPA-AC2-MFM384,DPA-AC2,Air cond,PRESS,Bảng tủ F2
+Fac_A,DPA-AC3-MFM384,DPA-AC3,Air cond,PRESS,Bảng tủ F2
+Fac_A,DPA-AC4-MFM384,DPA-AC4,Air cond,PRESS,Bảng tủ F2
+Fac_A,DPA-AC5-MFM384,DPA-AC5,Air cond,Common All,Bảng tủ F2
+Fac_A,DPA-L1-MFM384,DPA-L1,Lighting - Fan,PRESS,Bảng tủ F2
+Fac_A,DPA-L2-MFM384,DPA-L2,Lighting - Fan,PRESS,Bảng tủ F2
+Fac_A,DPA-L3-MFM384,DPA-L3,Lighting - Fan,Common All,Bảng tủ F2
+Fac_A,DP-P1_MFM384,DP-P1,Machine,PRESS,Bảng tủ F2 (qua alias)
+Fac_A,DP-P10_MFM384,DP-P10,Machine,PRESS,Bảng tủ F2 (qua alias)
+Fac_A,DP-P2_MFM384,DP-P2,Machine,PRESS,Bảng tủ F2 (qua alias)
+Fac_A,DP-P3_MFM384,DP-P3,Machine,PRESS,Bảng tủ F2 (qua alias)
+Fac_A,DP-P4_MFM384,DP-P4,Machine,PRESS,Bảng tủ F2 (qua alias)
+Fac_A,DP-P8_MFM384,DP-P8,Machine,PRESS,Bảng tủ F2 (qua alias)
+Fac_A,MCCB BOX PANEL_MFM384,MCCB BOX PANEL,Cần kiểm tra,,Không khớp – cần kiểm tra
+Fac_A,P-7-3P_MFM384,P-7-3P,Machine,PRESS,Bảng tủ F2 (qua alias)
+Fac_A,PLATING 1_MFM384,PLATING 1,Machine,PRESS,Bảng tủ F2
+Fac_A,SOLAR_Schneider_PM2120_A_588,SOLAR,Solar (PV),,Theo quy luật tên (gợi ý)
+Fac_A,SOLAR_Schneider_PM2120_A_688,SOLAR,Solar (PV),,Theo quy luật tên (gợi ý)
+Fac_B,ACP_MFM384,ACP,Air compressor,Common PG,Bảng tủ F2 (qua alias)
+Fac_B,ACP1_MFM384,ACP1,Air compressor,Common PG,Bảng tủ F2 (qua alias)
+Fac_B,DB-COMP_MFM384,DB-COMP,Air compressor,Common PG,Bảng tủ F2 (qua alias)
+Fac_B,DPB-AC1-MFM384,DPB-AC1,Air cond,GUIDE,Bảng tủ F2
+Fac_B,DPB-AC2-MFM384,DPB-AC2,Air cond,GUIDE,Bảng tủ F2
+Fac_B,DPB-AC3-MFM384,DPB-AC3,Air cond,GUIDE,Bảng tủ F2
+Fac_B,DPB-L1-MFM384,DPB-L1,Lighting - Fan,GUIDE,Bảng tủ F2
+Fac_B,DPB-L2-MFM384,DPB-L2,Lighting - Fan,GUIDE,Bảng tủ F2
+Fac_B,DPB-L3-MFM384,DPB-L3,Air cond,GUIDE,Bảng tủ F2
+Fac_B,DPB-L4-MFM384,DPB-L4,Air cond,Common All,Bảng tủ F2
+Fac_B,P-1.1_MFM384,P-1.1,Machine,GUIDE,Bảng tủ F2
+Fac_B,P-1_MFM384,P-1,Machine,GUIDE,Bảng tủ F2
+Fac_B,P-2.1_MFM384,P-2.1,Machine,GUIDE,Bảng tủ F2
+Fac_B,P-2_MFM384,P-2,Machine,GUIDE,Bảng tủ F2
+Fac_B,P-3.1_MFM384,P-3.1,Machine,GUIDE,Bảng tủ F2
+Fac_B,P-3.2_MFM384,P-3.2,Machine,GUIDE,Bảng tủ F2
+Fac_B,P-3_MFM384,P-3,Machine,GUIDE,Bảng tủ F2
+Fac_B,P-31_MFM383,P-31,Machine,GUIDE,Bảng tủ F2 (qua alias)
+Fac_B,P-4_MFM384,P-4,Machine,GUIDE,Bảng tủ F2
+Fac_B,P-5_MFM384,P-5,Machine,GUIDE,Bảng tủ F2
+Fac_B,P-6.1_MFM384,P-6.1,Machine,GUIDE,Bảng tủ F2
+Fac_B,P-6.2_MFM384,P-6.2,Machine,GUIDE,Bảng tủ F2
+Fac_B,P-6_MFM383,P-6,Machine,GUIDE,Bảng tủ F2
+Fac_C,ACP-1_MFM384,ACP-1,Air compressor,Common PM,Bảng tủ F2 (qua alias)
+Fac_C,DPC-AC1-MFM384,DPC-AC1,Air cond,Common PM,Bảng tủ F2
+Fac_C,DPC-AC2-MFM384,DPC-AC2,Air cond,Common PM,Bảng tủ F2
+Fac_C,P-1.6_MFM384,P-1.6,Machine,MOLD,Bảng tủ F2 (qua alias)
+Fac_C,P-1.7_MFM384,P-1.7,Machine,MOLD,Bảng tủ F2 (qua alias)
+Fac_C,P1-2_MFM384,P1-2,Machine,MOLD,Bảng tủ F2
+Fac_C,P1-3_MFM384,P1-3,Machine,MOLD,Bảng tủ F2
+Fac_C,P1-4_MFM384,P1-4,Machine,MOLD,Bảng tủ F2
+Fac_C,P1-5_MFM384,P1-5,Machine,MOLD,Bảng tủ F2
+Fac_C,P-C1.1_MFM384,P-C1.1,Machine,,Theo quy luật tên (gợi ý)
+Fac_C,SOLAR_Schneider_PM2120_C,SOLAR,Solar (PV),,Theo quy luật tên (gợi ý)
