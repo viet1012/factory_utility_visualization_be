@@ -33,6 +33,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 
 /**
@@ -191,7 +192,103 @@ public class PowerUsageCalculator {
 	// Data loading
 	// ---------------------------------------------------------------------
 
+	// Hours of whole CLOSED days (before today) are cached per day: the
+	// current-period cache only lives 60 s, and without this every refresh
+	// re-read 5+ weeks of hourly History_Main (forecast needs the previous
+	// month) although only today's hours can change. Now a refresh queries
+	// today only. Entries expire after CLOSED_DAY_TTL to pick up late
+	// backfilled rows; the cache resets when the excluded meters change.
+	private static final Duration CLOSED_DAY_TTL = Duration.ofHours(1);
+	private static final int CLOSED_DAY_KEEP_DAYS = 120;
+
+	private record DayHours(Map<LocalDateTime, HourUsage> hours, long loadedAtMs) {
+		boolean fresh(long nowMs) {
+			return nowMs - loadedAtMs < CLOSED_DAY_TTL.toMillis();
+		}
+	}
+
+	private final ConcurrentHashMap<LocalDate, DayHours> closedDays = new ConcurrentHashMap<>();
+	private volatile List<String> closedDaysExcluded = List.of();
+
 	private Map<LocalDateTime, HourUsage> loadHours(LocalDateTime from, LocalDateTime to) {
+		Map<LocalDateTime, HourUsage> hours = new HashMap<>();
+
+		if (!from.isBefore(to)) {
+			return hours;
+		}
+
+		List<String> excluded = pricingService.excludedMeterKeys();
+		if (!excluded.equals(closedDaysExcluded)) {
+			closedDays.clear();
+			closedDaysExcluded = List.copyOf(excluded);
+		}
+
+		LocalDate today = LocalDate.now(APP_ZONE);
+		long nowMs = System.currentTimeMillis();
+		closedDays.keySet().removeIf(d -> d.isBefore(today.minusDays(CLOSED_DAY_KEEP_DAYS)));
+
+		// whole days inside [from, to) that are before today
+		LocalDateTime firstMidnight = from.toLocalDate().atStartOfDay();
+		if (firstMidnight.isBefore(from)) {
+			firstMidnight = firstMidnight.plusDays(1);
+		}
+		List<LocalDate> days = new ArrayList<>();
+		for (LocalDate d = firstMidnight.toLocalDate();
+				 d.isBefore(today) && !d.plusDays(1).atStartOfDay().isAfter(to);
+				 d = d.plusDays(1)) {
+			days.add(d);
+		}
+
+		if (days.isEmpty()) {
+			return queryHours(from, to, excluded);
+		}
+
+		// missing / expired days: one query over their span, split per day
+		List<LocalDate> missing = days.stream()
+				.filter(d -> {
+					DayHours cached = closedDays.get(d);
+					return cached == null || !cached.fresh(nowMs);
+				})
+				.toList();
+		if (!missing.isEmpty()) {
+			LocalDate first = missing.get(0);
+			LocalDate last = missing.get(missing.size() - 1);
+			Map<LocalDateTime, HourUsage> loaded = queryHours(
+					first.atStartOfDay(), last.plusDays(1).atStartOfDay(), excluded);
+			Map<LocalDate, Map<LocalDateTime, HourUsage>> byDay = new HashMap<>();
+			for (LocalDate d = first; !d.isAfter(last); d = d.plusDays(1)) {
+				byDay.put(d, new HashMap<>());
+			}
+			loaded.forEach((hour, usage) -> byDay
+					.computeIfAbsent(hour.toLocalDate(), key -> new HashMap<>())
+					.put(hour, usage));
+			byDay.forEach((d, map) -> closedDays.put(d, new DayHours(map, nowMs)));
+		}
+
+		for (LocalDate d : days) {
+			DayHours cached = closedDays.get(d);
+			if (cached != null) {
+				hours.putAll(cached.hours());
+			}
+		}
+
+		// partial hours before the first whole day / after the last one
+		LocalDateTime cachedFrom = days.get(0).atStartOfDay();
+		LocalDateTime cachedTo = days.get(days.size() - 1).plusDays(1).atStartOfDay();
+		if (from.isBefore(cachedFrom)) {
+			hours.putAll(queryHours(from, cachedFrom, excluded));
+		}
+		if (cachedTo.isBefore(to)) {
+			hours.putAll(queryHours(cachedTo, to, excluded));
+		}
+
+		return hours;
+	}
+
+	// Hours of [from, to) straight from History_Main. The returned
+	// HourUsage objects are never modified afterwards (shared by the cache).
+	private Map<LocalDateTime, HourUsage> queryHours(
+			LocalDateTime from, LocalDateTime to, List<String> excluded) {
 		Map<LocalDateTime, HourUsage> hours = new HashMap<>();
 
 		if (!from.isBefore(to)) {
@@ -200,7 +297,7 @@ public class PowerUsageCalculator {
 
 		// rows are stamped at the end of their hour
 		List<PowerUsageHourProjection> rows = repo.findHourlyEnergy(
-				ENERGY_NAME, pricingService.excludedMeterKeys(),
+				ENERGY_NAME, excluded,
 				from.plusHours(1), to.plusHours(1));
 
 		for (PowerUsageHourProjection row : rows) {
