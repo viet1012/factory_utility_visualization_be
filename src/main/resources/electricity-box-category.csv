@@ -3,7 +3,7 @@ Fac_A,DB-03_MFM384,DB-03,Machine,PRESS,Bảng tủ F2
 Fac_A,DB-04_MFM384,DB-04,Machine,PRESS,Bảng tủ F2
 Fac_A,DB-P5_MFM384,DB-P5,Machine,PRESS,Bảng tủ F2
 Fac_A,DB-P6_MFM384,DB-P6,Machine,PRESS,Bảng tủ F2
-Fac_A,DB-P7_MFM384,DB-P7,Machine,,Theo quy luật tên (gợi ý)
+Fac_A,DB-P7_MFM384,DB-P7,Heat treatment,SUPPORT,Sơ đồ đấu điện Fac A (A-1612 induction heat + bơm nước nhiệt)
 Fac_A,DB-P9_MFM384,DB-P9,Machine,PRESS,Bảng tủ F2
 Fac_A,DPA-AC1-MFM384,DPA-AC1,Air cond,PRESS,Bảng tủ F2
 Fac_A,DPA-AC2-MFM384,DPA-AC2,Air cond,PRESS,Bảng tủ F2
@@ -16,9 +16,9 @@ Fac_A,DPA-L3-MFM384,DPA-L3,Lighting - Fan,Common All,Bảng tủ F2
 Fac_A,DP-P1_MFM384,DP-P1,Machine,PRESS,Bảng tủ F2 (qua alias)
 Fac_A,DP-P10_MFM384,DP-P10,Machine,PRESS,Bảng tủ F2 (qua alias)
 Fac_A,DP-P2_MFM384,DP-P2,Machine,PRESS,Bảng tủ F2 (qua alias)
-Fac_A,DP-P3_MFM384,DP-P3,Machine,PRESS,Bảng tủ F2 (qua alias)
+Fac_A,DP-P3_MFM384,DP-P3,Heat treatment,SUPPORT,Sơ đồ đấu điện Fac A (tủ DB-P3: biến áp A-1511/A-885 heat press vacuum + A-1652 tempering + A-1625 sub zero)
 Fac_A,DP-P4_MFM384,DP-P4,Machine,PRESS,Bảng tủ F2 (qua alias)
-Fac_A,DP-P8_MFM384,DP-P8,Machine,PRESS,Bảng tủ F2 (qua alias)
+Fac_A,DP-P8_MFM384,DP-P8,Heat treatment,SUPPORT,Sơ đồ đấu điện Fac A (tủ DB-P8: A-445 vacuum washing + lò chân không A-165/A-453/A-457)
 Fac_A,MCCB BOX PANEL_MFM384,MCCB BOX PANEL,Cần kiểm tra,,Không khớp – cần kiểm tra
 Fac_A,P-7-3P_MFM384,P-7-3P,Machine,PRESS,Bảng tủ F2 (qua alias)
 Fac_A,PLATING 1_MFM384,PLATING 1,Machine,PRESS,Bảng tủ F2
