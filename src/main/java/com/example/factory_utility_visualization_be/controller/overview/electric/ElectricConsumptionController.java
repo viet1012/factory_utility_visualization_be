@@ -1,6 +1,8 @@
 package com.example.factory_utility_visualization_be.controller.overview.electric;
 
+import com.example.factory_utility_visualization_be.dto.overview.electric.ElectricFyMonthlyDto;
 import com.example.factory_utility_visualization_be.service.overview.electric.ElectricConsumptionService;
+import com.example.factory_utility_visualization_be.service.overview.electric.ElectricFyMonthlyService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -14,6 +16,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class ElectricConsumptionController {
 
 	private final ElectricConsumptionService service;
+	private final ElectricFyMonthlyService fyMonthlyService;
 
 	// "Elec. Daily Consumption" charts (F2 electric consumption.xlsx):
 	// KVH / Fac A&B / Fac C, MWh + K$, monthly per-day average + daily bars.
@@ -29,5 +32,19 @@ public class ElectricConsumptionController {
 			@RequestParam(required = false) String view      // measured | official, default = full
 	) {
 		return ResponseEntity.ok(service.getElectricConsumption(month, months, hourOffset, view));
+	}
+
+	// Report table "Electric saving PJ": kWh per use group (Air Conditioner,
+	// Light, WWTS / Other, Total Infra, Machine, Solar, Total KVH) per bill
+	// month of the fiscal year (April .. March) + FY average.
+	//	http://localhost:9999/api/utility/electric-consumption/fy-monthly?fy=2026
+	@GetMapping("/electric-consumption/fy-monthly")
+	public ResponseEntity<ElectricFyMonthlyDto> fyMonthly(
+			@RequestParam(required = false) Integer fy // 2026 = Apr 2026 .. Mar 2027, default = current
+	) {
+		if (fy != null && (fy < 2000 || fy > 2100)) {
+			return ResponseEntity.badRequest().build();
+		}
+		return ResponseEntity.ok(fyMonthlyService.get(fy));
 	}
 }

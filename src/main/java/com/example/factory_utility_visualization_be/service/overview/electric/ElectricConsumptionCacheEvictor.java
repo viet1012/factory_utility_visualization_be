@@ -38,6 +38,8 @@ public class ElectricConsumptionCacheEvictor {
 	private final CacheManager cacheManager;
 	// running bill period (versioned cache, not a Spring cache)
 	private final ElectricConsumptionCacheService cacheService;
+	// fy-monthly: Total KVH comes from /electric-consumption
+	private final ElectricFyMonthlyService fyMonthlyService;
 
 	// loss calibration: only /electric-consumption shows calibrated values
 	public void evictAfterCommit(String reason) {
@@ -65,6 +67,7 @@ public class ElectricConsumptionCacheEvictor {
 	private void evict(String reason, boolean dashboards) {
 		clear(ELECTRIC_CONSUMPTION);
 		cacheService.clearCurrent();
+		fyMonthlyService.clear();
 
 		if (dashboards) {
 			clear(DASHBOARDS);
