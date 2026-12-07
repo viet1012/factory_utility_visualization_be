@@ -8,6 +8,9 @@ import com.example.factory_utility_visualization_be.repository.overview.period.p
 import com.example.factory_utility_visualization_be.repository.overview.period.projection.UtilityPeriodBoxProjection;
 import com.example.factory_utility_visualization_be.repository.overview.period.projection.UtilityPeriodTrendProjection;
 import com.example.factory_utility_visualization_be.repository.overview.period.UtilityPeriodRepo;
+import com.example.factory_utility_visualization_be.service.overview.electric.DashboardEnergyService;
+import com.example.factory_utility_visualization_be.service.overview.electric.OfficialEnergyService;
+import com.example.factory_utility_visualization_be.service.overview.electric.OfficialEnergyService.OfficialDay;
 import com.example.factory_utility_visualization_be.service.runtime.ElectricityPricingService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -31,6 +34,11 @@ public class UtilityPeriodService {
 			ZoneId.of("Asia/Ho_Chi_Minh");
 	private final UtilityPeriodRepo repo;
 	private final ElectricityPricingService pricingService;
+	private final DashboardEnergyService dashboardEnergy;
+	private final OfficialEnergyService officialEnergy;
+
+	public static final String SOURCE_OFFICIAL = "OFFICIAL";
+	public static final String SOURCE_MEASURED = "MEASURED";
 
 	@Transactional(readOnly = true)
 	public UtilityPeriodDashboardDto getDashboard(
@@ -147,9 +155,19 @@ public class UtilityPeriodService {
 		// 7. TREND
 		// ============================================================
 
+		// Điện: trend / total = official grid (cùng số Overview). Không có
+		// số official (chưa có dữ liệu giờ) -> giữ số đo theo panel.
+		final List<UtilityPeriodTrendProjection> officialCurrent = sumMode
+				? officialTrend(fac, comparisonRange.currentFrom(), comparisonRange.currentTo())
+				: List.of();
+		final boolean official = !officialCurrent.isEmpty();
+
+		final List<UtilityPeriodTrendProjection> currentTrendRows =
+				official ? officialCurrent : current.trendRows();
+
 		final List<UtilityPeriodTrendDto> trend =
 				buildTrend(
-						current.trendRows()
+						currentTrendRows
 				);
 
 		// ============================================================
@@ -158,9 +176,14 @@ public class UtilityPeriodService {
 
 		final BigDecimal total =
 				aggregateTrend(
-						current.trendRows(),
+						currentTrendRows,
 						sumMode
 				);
+
+		// Tổng kWh đo theo panel (cơ sở của byBox / heatmap).
+		final BigDecimal panelTotal = sumMode
+				? aggregateTrend(current.trendRows(), true)
+				: null;
 
 		// ============================================================
 		// 9. PREVIOUS SAME-PROGRESS TOTAL
@@ -168,7 +191,10 @@ public class UtilityPeriodService {
 
 		final BigDecimal previousTotal =
 				aggregateTrend(
-						previousTrendRows,
+						official
+								? officialTrend(fac, comparisonRange.previousFrom(),
+										comparisonRange.previousTo())
+								: previousTrendRows,
 						sumMode
 				);
 
@@ -189,7 +215,8 @@ public class UtilityPeriodService {
 		final List<UtilityPeriodBoxDto> byBox =
 				buildByBox(
 						current.boxRows(),
-						total,
+						// % theo tổng panel: các % cộng lại = 100.
+						sumMode ? panelTotal : total,
 						sumMode
 				);
 
@@ -256,8 +283,81 @@ public class UtilityPeriodService {
 
 				heatmap.columnTotals(),
 
-				heatmap.grandTotal()
+				heatmap.grandTotal(),
+
+				official ? SOURCE_OFFICIAL : SOURCE_MEASURED,
+
+				panelTotal
 		);
+	}
+
+	// ============================================================
+	// OFFICIAL GRID THEO NGÀY (điện)
+	//
+	// Cùng engine với monthly-summary (Overview):
+	// DashboardEnergyService.facHours -> OfficialEnergyService.dailyOfficial
+	// (EVN nếu có, không thì grid đo = Σ giờ max(load - solar, 0), bỏ outlier).
+	//
+	// Outlier (median theo meter) phụ thuộc cửa sổ dữ liệu: dùng cùng cửa sổ
+	// như monthly-summary = [đầu tháng trước của from, to) để MTD khớp Overview.
+	// ============================================================
+
+	private List<UtilityPeriodTrendProjection> officialTrend(
+			String fac,
+			LocalDateTime from,
+			LocalDateTime to
+	) {
+		if (from == null || to == null || !from.isBefore(to)) {
+			return List.of();
+		}
+
+		try {
+			final LocalDateTime windowFrom = from.toLocalDate()
+					.withDayOfMonth(1)
+					.minusMonths(1)
+					.atStartOfDay();
+
+			final var pricing = pricingService.load();
+			final var hours = dashboardEnergy.facHours(fac, windowFrom, to);
+			final var evn = officialEnergy.evnDays(fac,
+					from.toLocalDate(), to.toLocalDate().plusDays(1));
+
+			final List<OfficialDay> days =
+					officialEnergy.dailyOfficial(hours, from, to, evn, pricing);
+
+			return days.stream()
+					.map(day -> (UtilityPeriodTrendProjection) new OfficialTrendRow(
+							day.day(), day.gridKwh(), "kWh"))
+					.toList();
+		} catch (RuntimeException e) {
+			// Không để Detail chết vì engine official: quay về số đo theo panel.
+			org.slf4j.LoggerFactory.getLogger(UtilityPeriodService.class)
+					.warn("period-dashboard {}: official grid unavailable, using panel sum: {}",
+							fac, e.getMessage());
+			return List.of();
+		}
+	}
+
+	private record OfficialTrendRow(
+			LocalDate recordDate,
+			BigDecimal value,
+			String unit
+	) implements UtilityPeriodTrendProjection {
+
+		@Override
+		public LocalDate getRecordDate() {
+			return recordDate;
+		}
+
+		@Override
+		public BigDecimal getValue() {
+			return value;
+		}
+
+		@Override
+		public String getUnit() {
+			return unit;
+		}
 	}
 
 	private PeriodComparisonRange resolvePeriodComparisonRange(

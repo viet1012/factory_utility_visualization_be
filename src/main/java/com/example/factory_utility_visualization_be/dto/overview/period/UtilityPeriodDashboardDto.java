@@ -53,7 +53,20 @@ public record UtilityPeriodDashboardDto(
 
 		List<BigDecimal> columnTotals,
 
-		BigDecimal grandTotal
+		BigDecimal grandTotal,
+
+		// =====================================================
+		// ELECTRICITY: total / trend = điện lưới chính thức (OFFICIAL,
+		// cùng số với monthly-summary / Overview: EVN nếu có, không thì
+		// grid đo = Σ giờ max(load - solar, 0), bỏ outlier).
+		// byBox / heatmap vẫn là kWh đo theo panel -> panelTotal = tổng
+		// panel, để UI ghi chú chênh lệch (solar, hao hụt, meter chung).
+		// Water / Air: totalSource = MEASURED, panelTotal = null.
+		// =====================================================
+
+		String totalSource,
+
+		BigDecimal panelTotal
 
 ) {
 }
