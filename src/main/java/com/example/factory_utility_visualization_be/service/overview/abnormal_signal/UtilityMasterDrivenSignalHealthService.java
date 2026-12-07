@@ -27,15 +27,18 @@ public class UtilityMasterDrivenSignalHealthService {
 	private final UtilityAlertMasterRepository alertMasterRepository;
 	private final UtilitySignalSnapshotRepository snapshotRepository;
 	private final UtilityAlertEvaluationService evaluationService;
+	private final UtilityPowerStateClassifier powerStateClassifier;
 
 	public UtilityMasterDrivenSignalHealthService(
 			UtilityAlertMasterRepository alertMasterRepository,
 			UtilitySignalSnapshotRepository snapshotRepository,
-			UtilityAlertEvaluationService evaluationService
+			UtilityAlertEvaluationService evaluationService,
+			UtilityPowerStateClassifier powerStateClassifier
 	) {
 		this.alertMasterRepository = alertMasterRepository;
 		this.snapshotRepository = snapshotRepository;
 		this.evaluationService = evaluationService;
+		this.powerStateClassifier = powerStateClassifier;
 	}
 
 	@Transactional(readOnly = true)
@@ -68,12 +71,25 @@ public class UtilityMasterDrivenSignalHealthService {
 			statsByWindow.put(window, byParaId);
 		}
 
-		return snapshotRepository.findLatestSnapshots().stream()
+		List<UtilitySignalSnapshot> snapshots = snapshotRepository.findLatestSnapshots().stream()
 				.map(this::toSnapshot)
+				.toList();
+
+		// Trạng thái điện theo box device (I, V mới nhất) để diễn giải rule STUCK.
+		Map<String, UtilityPowerState> powerStateByDevice = snapshots.stream()
+				.collect(Collectors.groupingBy(
+						signal -> key(signal.boxDeviceId()),
+						Collectors.collectingAndThen(Collectors.toList(),
+								signals -> powerStateClassifier.classify(signals,
+										UtilitySignalSnapshot::unit, UtilitySignalSnapshot::currentValue))
+				));
+
+		return snapshots.stream()
 				.map(signal -> evaluationService.evaluate(
 						signal,
 						rulesByParameter.getOrDefault(key(signal.parameterCode()), List.of()),
-						statsFor(signal.paraId(), stuckWindows, statsByWindow)
+						statsFor(signal.paraId(), stuckWindows, statsByWindow),
+						powerStateByDevice.getOrDefault(key(signal.boxDeviceId()), UtilityPowerState.UNKNOWN)
 				))
 				.toList();
 	}
@@ -90,10 +106,15 @@ public class UtilityMasterDrivenSignalHealthService {
 					UtilitySignalEvaluation first = rows.get(0);
 					List<SignalHealthMatrixItemDto> signals = rows.stream().map(this::toMatrixItem).toList();
 					int alerts = (int) rows.stream().filter(UtilitySignalEvaluation::alert).count();
+					boolean stopped = rows.stream().anyMatch(row ->
+							UtilityAlertEvaluationService.STATUS_STOPPED.equals(row.status()));
+					// NG > STOPPED (máy dừng, không lỗi) > OK
+					String status = alerts > 0 ? "NG"
+							: stopped ? UtilityAlertEvaluationService.STATUS_STOPPED : "OK";
 					return new SignalHealthMatrixDto(first.fac(), first.cate(), first.scadaId(), first.boxDeviceId(),
-							signals.size(), alerts, alerts == 0 ? "OK" : "NG", signals);
+							signals.size(), alerts, status, signals);
 				})
-				.sorted(Comparator.comparing((SignalHealthMatrixDto dto) -> "OK".equals(dto.status()) ? 1 : 0)
+				.sorted(Comparator.comparing((SignalHealthMatrixDto dto) -> "NG".equals(dto.status()) ? 0 : 1)
 						.thenComparing(SignalHealthMatrixDto::fac, Comparator.nullsFirst(String::compareTo))
 						.thenComparing(SignalHealthMatrixDto::cate, Comparator.nullsFirst(String::compareTo))
 						.thenComparing(SignalHealthMatrixDto::scadaId, Comparator.nullsFirst(String::compareTo))

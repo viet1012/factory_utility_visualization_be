@@ -86,6 +86,9 @@ public class UtilitySignalHealthExcelService {
 				signals.stream().filter(signal -> "OK".equalsIgnoreCase(signal.status())).count(), styles);
 		writeSummaryRow(sheet, 4, "NG count",
 				signals.stream().filter(signal -> "NG".equalsIgnoreCase(signal.status())).count(), styles);
+		writeSummaryRow(sheet, 5, "Stopped (I = 0, not an error)",
+				signals.stream().filter(signal -> UtilityAlertEvaluationService.STATUS_STOPPED
+						.equalsIgnoreCase(signal.status())).count(), styles);
 		sheet.createFreezePane(0, 1);
 		sheet.setColumnWidth(0, 24 * 256);
 		sheet.setColumnWidth(1, 16 * 256);

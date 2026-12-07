@@ -39,26 +39,107 @@ public class UtilityAlertEvaluationService {
 			Map<Integer, UtilitySignalWindowStats> windowStats,
 			LocalDateTime evaluationAt
 	) {
-		F2UtilityAlertMaster matched = rules.stream()
-				.filter(rule -> isTriggered(signal, rule, windowStats, evaluationAt))
-				.findFirst()
-				.orElse(null);
+		return evaluate(signal, rules, windowStats, evaluationAt, UtilityPowerState.UNKNOWN);
+	}
 
+	public UtilitySignalEvaluation evaluate(
+			UtilitySignalSnapshot signal,
+			List<F2UtilityAlertMaster> rules,
+			Map<Integer, UtilitySignalWindowStats> windowStats,
+			UtilityPowerState powerState
+	) {
+		return evaluate(signal, rules, windowStats, LocalDateTime.now(clock), powerState);
+	}
+
+	/**
+	 * Đánh giá 1 signal, có xét trạng thái điện của box device ({@link UtilityPowerState}).
+	 *
+	 * <p>Chỉ rule STUCK (giá trị đứng yên) bị diễn giải lại:
+	 * <ul>
+	 *   <li>STOPPED (I = 0, V có điện) và giá trị khác 0 → máy dừng, không báo NG,
+	 *       status {@value #STATUS_STOPPED}.</li>
+	 *   <li>SCADA_FAULT (I = 0, V = 0) → vẫn NG, mô tả rõ lỗi tủ SCADA / chương trình.</li>
+	 * </ul>
+	 * Các rule khác (THRESHOLD, JUMP, NO_DATA) giữ nguyên.
+	 */
+	public UtilitySignalEvaluation evaluate(
+			UtilitySignalSnapshot signal,
+			List<F2UtilityAlertMaster> rules,
+			Map<Integer, UtilitySignalWindowStats> windowStats,
+			LocalDateTime evaluationAt,
+			UtilityPowerState powerState
+	) {
 		BigDecimal jumpSize = signal.currentValue() == null || signal.prevValue() == null
 				? null
 				: signal.currentValue().subtract(signal.prevValue()).abs();
 
+		boolean reinterpretStuck = powerState == UtilityPowerState.STOPPED
+				|| powerState == UtilityPowerState.SCADA_FAULT;
+
+		F2UtilityAlertMaster matched = rules.stream()
+				.filter(rule -> !reinterpretStuck || !isStuck(rule))
+				.filter(rule -> isTriggered(signal, rule, windowStats, evaluationAt))
+				.findFirst()
+				.orElse(null);
+
+		if (matched == null && reinterpretStuck) {
+			F2UtilityAlertMaster stuck = rules.stream()
+					.filter(this::isStuck)
+					.filter(rule -> isTriggered(signal, rule, windowStats, evaluationAt))
+					.findFirst()
+					.orElse(null);
+
+			if (stuck != null) {
+				if (powerState == UtilityPowerState.SCADA_FAULT) {
+					return result(signal, jumpSize, true, statusOf(stuck),
+							DESC_SCADA_FAULT, stuck.getRuleType(), stuck.getAlertLevel());
+				}
+				// STOPPED: kWh = 0 mà đứng yên thì không phải "máy dừng" -> vẫn NG.
+				if (signal.currentValue() != null && signal.currentValue().signum() != 0) {
+					return result(signal, jumpSize, false, STATUS_STOPPED,
+							DESC_STOPPED, stuck.getRuleType(), null);
+				}
+				return result(signal, jumpSize, true, statusOf(stuck),
+						descriptionOf(stuck), stuck.getRuleType(), stuck.getAlertLevel());
+			}
+		}
+
+		return result(signal, jumpSize,
+				matched != null,
+				matched == null ? "OK" : statusOf(matched),
+				matched == null ? "Normal" : descriptionOf(matched),
+				matched == null ? null : matched.getRuleType(),
+				matched == null ? null : matched.getAlertLevel());
+	}
+
+	/** Status cho signal đứng yên vì máy dừng (không phải NG). */
+	public static final String STATUS_STOPPED = "STOPPED";
+
+	static final String DESC_STOPPED =
+			"Machine stopped (I = 0, voltage present) - value not changing is normal";
+
+	static final String DESC_SCADA_FAULT =
+			"I = 0 and V = 0 - SCADA panel or program error (no measurement)";
+
+	private boolean isStuck(F2UtilityAlertMaster rule) {
+		return "STUCK".equals(normalize(rule.getRuleType()));
+	}
+
+	private UtilitySignalEvaluation result(
+			UtilitySignalSnapshot signal,
+			BigDecimal jumpSize,
+			boolean alert,
+			String status,
+			String description,
+			String ruleType,
+			String alertLevel
+	) {
 		return new UtilitySignalEvaluation(
 				signal.fac(), signal.scadaId(), signal.cate(), signal.paraId(),
 				signal.parameterCode(), signal.signalName(), signal.unit(),
 				signal.boxDeviceId(), signal.plcAddress(), signal.recordedAt(),
 				signal.currentValue(), signal.prevValue(), jumpSize,
-				matched != null,
-				matched == null ? "OK" : statusOf(matched),
-				matched == null ? "Normal" : descriptionOf(matched),
-				matched == null ? null : matched.getRuleType(),
-				matched == null ? null : matched.getAlertLevel()
-		);
+				alert, status, description, ruleType, alertLevel);
 	}
 
 	private boolean isTriggered(
@@ -74,7 +155,7 @@ public class UtilityAlertEvaluationService {
 		return switch (normalize(rule.getRuleType())) {
 			case "THRESHOLD" -> thresholdTriggered(signal.currentValue(), rule);
 			case "JUMP" -> jumpTriggered(signal, rule);
-			case "STUCK" -> stuckTriggered(rule, windowStats);
+			case "STUCK" -> isStuckTriggered(rule, windowStats);
 			case "NO_DATA" -> noDataTriggered(signal.recordedAt(), rule.getWindowMinutes(), evaluationAt);
 			default -> false;
 		};
@@ -104,7 +185,7 @@ public class UtilityAlertEvaluationService {
 		return compareByOperator(diff, rule.getThresholdValue(), rule.getCompareOperator());
 	}
 
-	private boolean stuckTriggered(
+	private boolean isStuckTriggered(
 			F2UtilityAlertMaster rule,
 			Map<Integer, UtilitySignalWindowStats> windowStats
 	) {

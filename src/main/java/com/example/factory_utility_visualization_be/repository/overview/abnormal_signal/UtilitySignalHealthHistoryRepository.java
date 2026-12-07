@@ -8,6 +8,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import com.example.factory_utility_visualization_be.model.DummyEntity;
+import com.example.factory_utility_visualization_be.repository.overview.abnormal_signal.projection.UtilityPowerContextProjection;
 import com.example.factory_utility_visualization_be.repository.overview.abnormal_signal.projection.UtilitySignalHistoricalWindowStatsProjection;
 import com.example.factory_utility_visualization_be.repository.overview.abnormal_signal.projection.UtilitySignalHealthHistoryProjection;
 
@@ -192,5 +193,40 @@ public interface UtilitySignalHealthHistoryRepository extends JpaRepository<Dumm
 			@Param("scadaId") String scadaId,
 			@Param("boxDeviceId") String boxDeviceId,
 			@Param("windowMinutes") int windowMinutes
+	);
+
+	/**
+	 * Dòng (A) và áp (V) theo box device tại từng mốc giờ (pick_at) trong khoảng,
+	 * để phân biệt máy dừng (I = 0, V có) / SCADA lỗi (I = 0, V = 0) khi xét rule STUCK.
+	 */
+	@Query(value = """
+			SELECT history.box_device_id AS boxDeviceId,
+			       history.pick_at AS pickAt,
+			       UPPER(LTRIM(RTRIM(para.unit))) AS unit,
+			       history.cur_value AS value
+			FROM dbo.F2_Utility_Para_History_Main history
+			INNER JOIN dbo.F2_Utility_Para para
+			        ON para.box_device_id = history.box_device_id
+			       AND para.plc_address = history.plc_address
+			INNER JOIN dbo.F2_Utility_Scada_Channel channel
+			        ON channel.box_device_id = para.box_device_id
+			INNER JOIN dbo.F2_Utility_Scada sc
+			        ON sc.scada_id = channel.scada_id
+			WHERE history.pick_at >= :from
+			  AND history.pick_at < :to
+			  AND UPPER(LTRIM(RTRIM(para.unit))) IN ('A', 'V')
+			  AND (para.name_en IS NULL OR para.name_en NOT LIKE 'Slave%')
+			  AND (:fac IS NULL OR sc.fac = :fac)
+			  AND (:cate IS NULL OR channel.cate = :cate)
+			  AND (:scadaId IS NULL OR sc.scada_id = :scadaId)
+			  AND (:boxDeviceId IS NULL OR para.box_device_id = :boxDeviceId)
+			""", nativeQuery = true)
+	List<UtilityPowerContextProjection> findPowerContext(
+			@Param("from") LocalDateTime from,
+			@Param("to") LocalDateTime to,
+			@Param("fac") String fac,
+			@Param("cate") String cate,
+			@Param("scadaId") String scadaId,
+			@Param("boxDeviceId") String boxDeviceId
 	);
 }

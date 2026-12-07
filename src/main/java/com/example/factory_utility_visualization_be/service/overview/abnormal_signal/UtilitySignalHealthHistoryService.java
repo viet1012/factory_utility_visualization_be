@@ -21,6 +21,7 @@ import com.example.factory_utility_visualization_be.dto.overview.abnormal_signal
 import com.example.factory_utility_visualization_be.model.F2UtilityAlertMaster;
 import com.example.factory_utility_visualization_be.repository.overview.abnormal_signal.UtilityAlertMasterRepository;
 import com.example.factory_utility_visualization_be.repository.overview.abnormal_signal.UtilitySignalHealthHistoryRepository;
+import com.example.factory_utility_visualization_be.repository.overview.abnormal_signal.projection.UtilityPowerContextProjection;
 import com.example.factory_utility_visualization_be.repository.overview.abnormal_signal.projection.UtilitySignalHistoricalWindowStatsProjection;
 import com.example.factory_utility_visualization_be.repository.overview.abnormal_signal.projection.UtilitySignalHealthHistoryProjection;
 
@@ -31,15 +32,18 @@ public class UtilitySignalHealthHistoryService {
 	private final UtilitySignalHealthHistoryRepository historyRepository;
 	private final UtilityAlertMasterRepository alertMasterRepository;
 	private final UtilityAlertEvaluationService evaluationService;
+	private final UtilityPowerStateClassifier powerStateClassifier;
 
 	public UtilitySignalHealthHistoryService(
 			UtilitySignalHealthHistoryRepository historyRepository,
 			UtilityAlertMasterRepository alertMasterRepository,
-			UtilityAlertEvaluationService evaluationService
+			UtilityAlertEvaluationService evaluationService,
+			UtilityPowerStateClassifier powerStateClassifier
 	) {
 		this.historyRepository = historyRepository;
 		this.alertMasterRepository = alertMasterRepository;
 		this.evaluationService = evaluationService;
+		this.powerStateClassifier = powerStateClassifier;
 	}
 
 	@Transactional(readOnly = true)
@@ -101,6 +105,21 @@ public class UtilitySignalHealthHistoryService {
 			}
 		}
 
+		// Trạng thái điện (I, V) theo box device + mốc giờ: chỉ cần khi có rule STUCK.
+		Map<PowerKey, UtilityPowerState> powerStates = activeStuckWindows.isEmpty()
+				? Map.of()
+				: historyRepository.findPowerContext(
+								from, to, normalizedFac, normalizedCate, normalizedScadaId, normalizedBoxDeviceId)
+						.stream()
+						.filter(row -> row.getBoxDeviceId() != null && row.getPickAt() != null)
+						.collect(Collectors.groupingBy(
+								row -> new PowerKey(key(row.getBoxDeviceId()), row.getPickAt()),
+								Collectors.collectingAndThen(Collectors.toList(),
+										rows -> powerStateClassifier.classify(rows,
+												UtilityPowerContextProjection::getUnit,
+												UtilityPowerContextProjection::getValue))
+						));
+
 		Map<LocalDateTime, List<UtilitySignalHealthHistoryProjection>> byBucket = snapshots.stream()
 				.collect(Collectors.groupingBy(
 						UtilitySignalHealthHistoryProjection::getPickAt,
@@ -111,7 +130,7 @@ public class UtilitySignalHealthHistoryService {
 		return byBucket.entrySet().stream()
 				.map(entry -> summarizeBucket(
 						entry.getKey(), entry.getValue(), rulesByParameter,
-						historicalWindowStats, normalizedStatus))
+						historicalWindowStats, powerStates, normalizedStatus))
 				.toList();
 	}
 
@@ -120,11 +139,15 @@ public class UtilitySignalHealthHistoryService {
 			List<UtilitySignalHealthHistoryProjection> snapshots,
 			Map<String, List<F2UtilityAlertMaster>> rulesByParameter,
 			Map<WindowStatsKey, UtilitySignalWindowStats> historicalWindowStats,
+			Map<PowerKey, UtilityPowerState> powerStates,
 			String statusFilter
 	) {
 		List<UtilitySignalEvaluation> evaluations = snapshots.stream()
 				.filter(row -> row.getParaId() != null)
-				.map(row -> evaluate(row, rulesByParameter, historicalWindowStats))
+				.map(row -> evaluate(row, rulesByParameter, historicalWindowStats,
+						powerStates.getOrDefault(
+								new PowerKey(key(row.getBoxDeviceId()), row.getPickAt()),
+								UtilityPowerState.UNKNOWN)))
 				.filter(UtilitySignalEvaluation::alert)
 				.filter(result -> statusFilter == null || statusFilter.equalsIgnoreCase(result.status()))
 				.toList();
@@ -240,7 +263,8 @@ public class UtilitySignalHealthHistoryService {
 	private UtilitySignalEvaluation evaluate(
 			UtilitySignalHealthHistoryProjection row,
 			Map<String, List<F2UtilityAlertMaster>> rulesByParameter,
-			Map<WindowStatsKey, UtilitySignalWindowStats> historicalWindowStats
+			Map<WindowStatsKey, UtilitySignalWindowStats> historicalWindowStats,
+			UtilityPowerState powerState
 	) {
 		List<F2UtilityAlertMaster> rules =
 				rulesByParameter.getOrDefault(key(row.getParameterCode()), List.of());
@@ -264,7 +288,7 @@ public class UtilitySignalHealthHistoryService {
 			}
 		}
 
-		return evaluationService.evaluate(snapshot, rules, windowStats, row.getPickAt());
+		return evaluationService.evaluate(snapshot, rules, windowStats, row.getPickAt(), powerState);
 	}
 
 	private UtilitySignalWindowStats toWindowStats(UtilitySignalHistoricalWindowStatsProjection row) {
@@ -289,6 +313,9 @@ public class UtilitySignalHealthHistoryService {
 	}
 
 	private record DeviceKey(String boxDeviceId) {
+	}
+
+	private record PowerKey(String boxDeviceId, LocalDateTime pickAt) {
 	}
 
 	private record SignalDetailKey(String plcAddress, String signalName) {

@@ -79,6 +79,95 @@ class UtilityAlertEvaluationServiceTest {
 		assertThat(evaluate("-0.1", "0", List.of(rule), Map.of()).alert()).isTrue();
 	}
 
+	// ------------------------------------------------------------
+	// STUCK + trạng thái điện (I, V) của box device
+	// ------------------------------------------------------------
+
+	private final UtilityPowerStateClassifier classifier = UtilityPowerStateClassifier.defaults();
+
+	@Test
+	void classifierDistinguishesRunningStoppedAndScadaFault() {
+		assertThat(classifier.classify(decimals("0", "12.5", "0"), decimals("394")))
+				.isEqualTo(UtilityPowerState.RUNNING);
+		assertThat(classifier.classify(decimals("0", "0.2", "0"), decimals("394", "395", "393")))
+				.isEqualTo(UtilityPowerState.STOPPED);
+		assertThat(classifier.classify(decimals("0", "0", "0"), decimals("203")))
+				.isEqualTo(UtilityPowerState.STOPPED);
+		assertThat(classifier.classify(decimals("0", "0", "0"), decimals("0", "0", "0")))
+				.isEqualTo(UtilityPowerState.SCADA_FAULT);
+		// Không có tín hiệu dòng / áp, hoặc áp lưng chừng -> không kết luận.
+		assertThat(classifier.classify(List.of(), decimals("394")))
+				.isEqualTo(UtilityPowerState.UNKNOWN);
+		assertThat(classifier.classify(decimals("0"), List.of()))
+				.isEqualTo(UtilityPowerState.UNKNOWN);
+		assertThat(classifier.classify(decimals("0"), decimals("80")))
+				.isEqualTo(UtilityPowerState.UNKNOWN);
+	}
+
+	@Test
+	void energyStuckWhileMachineStoppedIsNotAnAlert() {
+		F2UtilityAlertMaster stuck = energyStuck();
+
+		UtilitySignalEvaluation result = service.evaluate(
+				snapshot("1900699", "1900699", NOW, "E_Energy"), List.of(stuck),
+				Map.of(60, stats("1900699", "1900699")), UtilityPowerState.STOPPED);
+
+		assertThat(result.alert()).isFalse();
+		assertThat(result.status()).isEqualTo(UtilityAlertEvaluationService.STATUS_STOPPED);
+	}
+
+	@Test
+	void energyStuckWithZeroCurrentAndVoltageIsScadaFault() {
+		UtilitySignalEvaluation result = service.evaluate(
+				snapshot("1900699", "1900699", NOW, "E_Energy"), List.of(energyStuck()),
+				Map.of(60, stats("1900699", "1900699")), UtilityPowerState.SCADA_FAULT);
+
+		assertThat(result.alert()).isTrue();
+		assertThat(result.description()).isEqualTo(UtilityAlertEvaluationService.DESC_SCADA_FAULT);
+	}
+
+	@Test
+	void energyStuckWhileRunningOrUnknownStillAlerts() {
+		for (UtilityPowerState state : List.of(UtilityPowerState.RUNNING, UtilityPowerState.UNKNOWN)) {
+			UtilitySignalEvaluation result = service.evaluate(
+					snapshot("1900699", "1900699", NOW, "E_Energy"), List.of(energyStuck()),
+					Map.of(60, stats("1900699", "1900699")), state);
+			assertThat(result.alert()).as(state.name()).isTrue();
+			assertThat(result.description()).isEqualTo("STUCK alert");
+		}
+	}
+
+	@Test
+	void zeroEnergyStuckIsStillAnAlertEvenWhenStopped() {
+		UtilitySignalEvaluation result = service.evaluate(
+				snapshot("0", "0", NOW, "E_Energy"), List.of(energyStuck()),
+				Map.of(60, stats("0", "0")), UtilityPowerState.STOPPED);
+
+		assertThat(result.alert()).isTrue();
+	}
+
+	@Test
+	void stoppedDoesNotHideOtherRuleTypes() {
+		F2UtilityAlertMaster noData = rule("E_Energy", "NO_DATA", null, null, 30);
+		UtilitySignalEvaluation result = service.evaluate(
+				snapshot("100", "100", NOW.minusMinutes(90), "E_Energy"),
+				List.of(energyStuck(), noData),
+				Map.of(60, stats("100", "100")), UtilityPowerState.STOPPED);
+
+		assertThat(result.alert()).isTrue();
+		assertThat(result.ruleType()).isEqualTo("NO_DATA");
+	}
+
+	private F2UtilityAlertMaster energyStuck() {
+		F2UtilityAlertMaster stuck = rule("E_Energy", "STUCK", "LTE", "0", 60);
+		stuck.setAggregateType("RANGE");
+		return stuck;
+	}
+
+	private List<BigDecimal> decimals(String... values) {
+		return java.util.Arrays.stream(values).map(BigDecimal::new).toList();
+	}
+
 	private UtilitySignalEvaluation evaluate(
 			String current,
 			String previous,
