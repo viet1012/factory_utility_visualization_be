@@ -34,8 +34,21 @@ public record PowerUsageResponseDto(
 		// true = some hour of the period with kWh has no tariff version: its kWh
 		// is in supplyMix (grid as band UNPRICED, solar in SOLAR) but its money
 		// is not in total.usd / supplyMix.usd (priced hours only)
-		boolean priceMissing
+		boolean priceMissing,
+		// tariff band of each hour of day 0..23 (NORMAL | HIGH_PEAK |
+		// LOW_PEAK, the band with the biggest part of that hour) on the first
+		// day of the period; empty when no tariff
+		List<String> hourBands,
+		// tariff time windows (minute exact, overnight windows merged) of a
+		// Monday..Saturday / a Sunday, version in effect at the period start;
+		// empty when no tariff
+		List<TouWindow> touWindows,
+		List<TouWindow> touWindowsSunday
 ) {
+
+	// band NORMAL | HIGH_PEAK | LOW_PEAK, from / to "HH:mm" ("24:00" = end of
+	// day; to < from = runs past midnight)
+	public record TouWindow(String band, String from, String to) {}
 
 	// usd = priced hours only, null when no hour is priced; blendedRate =
 	// usd / kWh of the priced hours
@@ -74,7 +87,22 @@ public record PowerUsageResponseDto(
 			BigDecimal changePct,
 			BigDecimal sharePct,
 			List<BigDecimal> last7,
-			List<PurposeFactory> byFactory
+			List<PurposeFactory> byFactory,
+			// grid kWh of the current period by hour of day 0..23 (the hour
+			// starting at that time, summed over every day of the period)
+			List<BigDecimal> hourOfDay,
+			// grid kWh of the current period by tariff band (priced hours)
+			BandKwh bands
+	) {}
+
+	// grid kWh by band = load minus the solar of its fac in that hour (same
+	// grid as the Bill period view: max(load - solar, 0) per fac x hour; the
+	// fac's solar is spread over its meters by their kWh); solar = that part
+	public record BandKwh(
+			BigDecimal normal,
+			BigDecimal highPeak,
+			BigDecimal lowPeak,
+			BigDecimal solar
 	) {}
 
 	public record PurposeFactory(
@@ -82,7 +110,11 @@ public record PowerUsageResponseDto(
 			BigDecimal kwh,
 			BigDecimal prevKwh,
 			BigDecimal changePct,
-			List<PurposeMeter> meters
+			List<PurposeMeter> meters,
+			// same as Purpose.hourOfDay, this fac only
+			List<BigDecimal> hourOfDay,
+			// same as Purpose.bands, this fac only
+			BandKwh bands
 	) {}
 
 	// label = cabinet name (Excel "Box"); costCenter null when not set

@@ -42,9 +42,11 @@ import java.util.function.Function;
  * (fac x SOLAR flag x hour), priced by ElectricityPricingService.
  *
  * Same meter split as the KVH daily data: grid = devices without any SOLAR
- * channel, solar = SOLAR devices, MTD rows with value > 0. Every kWh figure
- * (total, byFactory, last7Total, forecast) is grid + solar. Supply mix: grid
- * kWh by tariff band (no solar deduction) and SOLAR, both priced by
+ * channel, solar = SOLAR devices, MTD rows with value > 0. The grid
+ * sub-meters measure the LOAD (grid + solar, see GridSolarSplit), so every
+ * kWh figure (total, byFactory, last7Total, forecast) is that load, solar is
+ * NOT added on top. Supply mix: bought grid = max(load - solar, 0) per hour
+ * (same as the Bill period KVH row) by tariff band, and SOLAR, both priced by
  * ElectricityPricingService (same rules as every other electricity
  * endpoint). Bands come from the 3 distinct VND rates of the tariff version
  * of that day (TouTariffService); no usable tariff leaves supplyMix empty,
@@ -64,6 +66,8 @@ public class PowerUsageCalculator {
 	private static final BigDecimal HUNDRED = BigDecimal.valueOf(100);
 
 	private static final int LAST_DAYS = 7;
+
+	private static final int HOURS_PER_DAY = 24;
 
 	private final PowerUsageRepo repo;
 	private final ElectricityPricingService pricingService;
@@ -91,15 +95,23 @@ public class PowerUsageCalculator {
 
 	// consumption of one hour, all facs
 	private static final class HourUsage {
-		// grid + solar per fac
+		// load per fac (grid sub-meters; they already include the solar part)
 		private final Map<String, BigDecimal> totalByFac = new HashMap<>();
 		// grid kWh per meter
 		private final Map<MeterKey, BigDecimal> gridByMeter = new HashMap<>();
+		// solar kWh per fac
+		private final Map<String, BigDecimal> solarByFac = new HashMap<>();
 		private BigDecimal grid = BigDecimal.ZERO;
 		private BigDecimal solar = BigDecimal.ZERO;
 
+		// load = what the sub-meters measured (solar included)
 		private BigDecimal total() {
-			return grid.add(solar);
+			return grid;
+		}
+
+		// bought from EVN = max(load - solar, 0)
+		private BigDecimal bought() {
+			return grid.subtract(solar).max(BigDecimal.ZERO);
 		}
 	}
 
@@ -112,9 +124,16 @@ public class PowerUsageCalculator {
 		private BigDecimal current = BigDecimal.ZERO;
 		private BigDecimal previous = BigDecimal.ZERO;
 		private final BigDecimal[] days = new BigDecimal[LAST_DAYS];
+		// current period: by hour of day, by tariff band
+		private final BigDecimal[] hourOfDay = new BigDecimal[HOURS_PER_DAY];
+		private final Map<TouTariffService.TouBand, BigDecimal> bands =
+				new EnumMap<>(TouTariffService.TouBand.class);
+		// current period: solar part of this meter's load (see BandKwh)
+		private BigDecimal solar = BigDecimal.ZERO;
 
 		private MeterSums() {
 			java.util.Arrays.fill(days, BigDecimal.ZERO);
+			java.util.Arrays.fill(hourOfDay, BigDecimal.ZERO);
 		}
 	}
 
@@ -181,11 +200,15 @@ public class PowerUsageCalculator {
 						? forecast(hours, period, date, today, running, current, monthStart, prevMonthStart)
 						: null,
 				byFactory(hours, current, previous, kwh),
-				byPurpose(hours, current, previous, last7First),
+				byPurpose(hours, current, previous, last7First, pricing),
 				categoryService.configured(),
 				supplyMix,
 				last7(hours, last7First),
-				priceMissing
+				priceMissing,
+				hourBands(current.from().toLocalDate(), pricing),
+				touWindows(weekdayOf(current.from().toLocalDate()), pricing),
+				touWindows(current.from().toLocalDate()
+						.with(java.time.temporal.TemporalAdjusters.nextOrSame(java.time.DayOfWeek.SUNDAY)), pricing)
 		);
 	}
 
@@ -416,12 +439,12 @@ public class PowerUsageCalculator {
 			HourUsage usage = hours.computeIfAbsent(row.getHourAt(), key -> new HourUsage());
 			String fac = row.getFac() == null ? "" : row.getFac().trim();
 
-			usage.totalByFac.merge(fac, row.getKwh(), BigDecimal::add);
-
 			if (row.getSolar() != null && row.getSolar() == 1) {
 				usage.solar = usage.solar.add(row.getKwh());
+				usage.solarByFac.merge(fac, row.getKwh(), BigDecimal::add);
 			} else {
 				usage.grid = usage.grid.add(row.getKwh());
+				usage.totalByFac.merge(fac, row.getKwh(), BigDecimal::add);
 
 				if (row.getBoxDeviceId() != null && !row.getBoxDeviceId().isBlank()) {
 					usage.gridByMeter.merge(
@@ -437,7 +460,7 @@ public class PowerUsageCalculator {
 	// Sections
 	// ---------------------------------------------------------------------
 
-	// grid + solar kWh of the hours of the window that have a tariff version
+	// load kWh of the hours of the window that have a tariff version
 	private BigDecimal pricedKwh(Map<LocalDateTime, HourUsage> hours, Window window, Optional<Pricing> pricing) {
 		if (pricing.isEmpty()) {
 			return BigDecimal.ZERO;
@@ -459,9 +482,9 @@ public class PowerUsageCalculator {
 	/*
 	 * kWh of EVERY hour with data, priced or not:
 	 * - SOLAR: all solar kWh
-	 * - HIGH_PEAK / NORMAL / LOW_PEAK: grid kWh of hours with a tariff version,
-	 *   split by that version's time windows
-	 * - UNPRICED: grid kWh of hours without a version (no band can be known);
+	 * - HIGH_PEAK / NORMAL / LOW_PEAK: bought grid kWh (load - solar) of hours
+	 *   with a tariff version, split by that version's time windows
+	 * - UNPRICED: bought grid kWh of hours without a version (no band known);
 	 *   only listed when such hours exist, rate / usd null
 	 * USD (and rate = usd / priced kWh) only from priced hours; a band with no
 	 * priced hour has usd / rate null. Hours without price -> priceMissing.
@@ -486,7 +509,7 @@ public class PowerUsageCalculator {
 			List<TouShare> shares = pricing.map(p -> p.shares(hourAt)).orElse(List.of());
 
 			if (shares.isEmpty()) {
-				kwhByBand.merge(Band.UNPRICED, usage.grid, BigDecimal::add);
+				kwhByBand.merge(Band.UNPRICED, usage.bought(), BigDecimal::add);
 				return;
 			}
 
@@ -495,11 +518,11 @@ public class PowerUsageCalculator {
 
 			for (TouShare share : shares) {
 				Band band = Band.valueOf(share.band().name());
-				BigDecimal gridKwh = usage.grid.multiply(share.fraction());
+				BigDecimal gridKwh = usage.bought().multiply(share.fraction());
 
 				kwhByBand.merge(band, gridKwh, BigDecimal::add);
 				pricedKwhByBand.merge(band, gridKwh, BigDecimal::add);
-				usdByBand.merge(band, p.gridUsd(usage.grid, share), BigDecimal::add);
+				usdByBand.merge(band, p.gridUsd(usage.bought(), share), BigDecimal::add);
 				usdByBand.merge(Band.SOLAR, p.solarUsd(usage.solar, share), BigDecimal::add);
 			}
 		});
@@ -619,7 +642,8 @@ public class PowerUsageCalculator {
 			Map<LocalDateTime, HourUsage> hours,
 			Window current,
 			Window previous,
-			LocalDate last7First
+			LocalDate last7First,
+			Optional<Pricing> pricing
 	) {
 		Map<MeterKey, MeterSums> sums = new HashMap<>();
 		BigDecimal gridKwh = BigDecimal.ZERO;
@@ -639,11 +663,24 @@ public class PowerUsageCalculator {
 				continue;
 			}
 
+			List<TouShare> shares = inCurrent
+					? pricing.map(p -> p.shares(hourAt)).orElse(List.of())
+					: List.of();
+			int hour = hourAt.getHour();
+			Map<String, BigDecimal> solarRatio = inCurrent ? solarRatio(entry.getValue()) : Map.of();
+
 			entry.getValue().gridByMeter.forEach((meter, value) -> {
 				MeterSums s = sums.computeIfAbsent(meter, key -> new MeterSums());
 
 				if (inCurrent) {
 					s.current = s.current.add(value);
+					s.hourOfDay[hour] = s.hourOfDay[hour].add(value);
+					BigDecimal solarPart = value.multiply(solarRatio.getOrDefault(meter.fac(), BigDecimal.ZERO));
+					BigDecimal gridPart = value.subtract(solarPart);
+					s.solar = s.solar.add(solarPart);
+					for (TouShare share : shares) {
+						s.bands.merge(share.band(), gridPart.multiply(share.fraction()), BigDecimal::add);
+					}
 				}
 				if (inPrevious) {
 					s.previous = s.previous.add(value);
@@ -711,7 +748,8 @@ public class PowerUsageCalculator {
 						.toList();
 
 				factories.add(new PowerUsageResponseDto.PurposeFactory(
-						fac, kwh(facKwh), kwh(facPrev), changePct(facKwh, facPrev), meterDtos));
+						fac, kwh(facKwh), kwh(facPrev), changePct(facKwh, facPrev), meterDtos,
+						hourOfDay(facMeters, sums), bands(facMeters, sums)));
 			});
 
 			long meterCount = factories.stream().mapToLong(f -> f.meters().size()).sum();
@@ -725,11 +763,165 @@ public class PowerUsageCalculator {
 					changePct(kwh, prevKwh),
 					sharePct(kwh, gridKwh),
 					last7,
-					factories
+					factories,
+					hourOfDay(meters, sums),
+					bands(meters, sums)
 			));
 		}
 
 		return result;
+	}
+
+	private List<BigDecimal> hourOfDay(List<MeterKey> meters, Map<MeterKey, MeterSums> sums) {
+		List<BigDecimal> out = new ArrayList<>(HOURS_PER_DAY);
+		for (int h = 0; h < HOURS_PER_DAY; h++) {
+			final int hour = h;
+			out.add(kwh(sum(meters.stream().map(m -> sums.get(m).hourOfDay[hour]).toList())));
+		}
+		return out;
+	}
+
+	private PowerUsageResponseDto.BandKwh bands(List<MeterKey> meters, Map<MeterKey, MeterSums> sums) {
+		return new PowerUsageResponseDto.BandKwh(
+				bandKwh(meters, sums, TouTariffService.TouBand.NORMAL),
+				bandKwh(meters, sums, TouTariffService.TouBand.HIGH_PEAK),
+				bandKwh(meters, sums, TouTariffService.TouBand.LOW_PEAK),
+				kwh(sum(meters.stream().map(m -> sums.get(m).solar).toList())));
+	}
+
+	// per fac of one hour: share of each grid meter's load covered by the
+	// fac's solar = min(solar / load, 1) (grid = max(load - solar, 0))
+	private Map<String, BigDecimal> solarRatio(HourUsage usage) {
+		if (usage.solarByFac.isEmpty()) {
+			return Map.of();
+		}
+		Map<String, BigDecimal> load = new HashMap<>();
+		usage.gridByMeter.forEach((meter, value) -> load.merge(meter.fac(), value, BigDecimal::add));
+
+		BigDecimal allLoad = sum(load.values().stream().toList());
+		if (allLoad.signum() <= 0) {
+			return Map.of();
+		}
+		// solar of a fac with no grid meter (other naming / scope) is spread
+		// over every fac by load, so the totals still equal load - solar
+		BigDecimal unmatched = sum(usage.solarByFac.entrySet().stream()
+				.filter(e -> !load.containsKey(e.getKey()))
+				.map(Map.Entry::getValue)
+				.toList());
+		BigDecimal spread = unmatched.divide(allLoad, java.math.MathContext.DECIMAL64);
+
+		Map<String, BigDecimal> out = new HashMap<>();
+		load.forEach((fac, facLoad) -> {
+			if (facLoad.signum() <= 0) {
+				return;
+			}
+			BigDecimal own = usage.solarByFac.getOrDefault(fac, BigDecimal.ZERO);
+			BigDecimal ratio = own.divide(facLoad, java.math.MathContext.DECIMAL64).add(spread);
+			if (ratio.signum() > 0) {
+				out.put(fac, ratio.min(BigDecimal.ONE));
+			}
+		});
+		return out;
+	}
+
+	private BigDecimal bandKwh(
+			List<MeterKey> meters, Map<MeterKey, MeterSums> sums, TouTariffService.TouBand band) {
+		return kwh(sum(meters.stream()
+				.map(m -> sums.get(m).bands.getOrDefault(band, BigDecimal.ZERO))
+				.toList()));
+	}
+
+	// band with the biggest part of each hour of [day]; empty without tariff
+	private List<String> hourBands(LocalDate day, Optional<Pricing> pricing) {
+		if (pricing.isEmpty()) {
+			return List.of();
+		}
+		List<String> out = new ArrayList<>(HOURS_PER_DAY);
+		for (int h = 0; h < HOURS_PER_DAY; h++) {
+			List<TouShare> shares = pricing.get().shares(day.atTime(h, 0));
+			if (shares.isEmpty()) {
+				return List.of();
+			}
+			out.add(shares.stream()
+					.max(Comparator.comparing(TouShare::fraction))
+					.map(s -> s.band().name())
+					.orElse(""));
+		}
+		return out;
+	}
+
+	// day itself, or the Monday after when it is a Sunday
+	private static LocalDate weekdayOf(LocalDate day) {
+		return day.getDayOfWeek() == java.time.DayOfWeek.SUNDAY ? day.plusDays(1) : day;
+	}
+
+	/*
+	 * Tariff windows of [day] to the minute: each hour's shares (fractions of
+	 * the hour) laid end to end, the band of the previous hour first inside a
+	 * mixed hour (e.g. 09:00 NORMAL 0.5 + HIGH_PEAK 0.5 -> 09:00-09:30 NORMAL,
+	 * 09:30 HIGH_PEAK), equal neighbours merged, a window running through
+	 * midnight joined (22:00 -> 04:00). Empty without tariff.
+	 */
+	private List<PowerUsageResponseDto.TouWindow> touWindows(LocalDate day, Optional<Pricing> pricing) {
+		if (pricing.isEmpty()) {
+			return List.of();
+		}
+		// [band, minutes] segments
+		List<String> bands = new ArrayList<>();
+		List<Integer> minutes = new ArrayList<>();
+		String prev = null;
+		for (int h = 0; h < HOURS_PER_DAY; h++) {
+			List<TouShare> shares = new ArrayList<>(pricing.get().shares(day.atTime(h, 0)));
+			if (shares.isEmpty()) {
+				return List.of();
+			}
+			final String before = prev;
+			shares.sort(Comparator.comparing((TouShare s) -> !s.band().name().equals(before)));
+			int used = 0;
+			for (int i = 0; i < shares.size(); i++) {
+				TouShare s = shares.get(i);
+				int m = i == shares.size() - 1
+						? 60 - used
+						: s.fraction().multiply(BigDecimal.valueOf(60)).setScale(0, RoundingMode.HALF_UP).intValue();
+				used += m;
+				if (m <= 0) {
+					continue;
+				}
+				String band = s.band().name();
+				int last = bands.size() - 1;
+				if (last >= 0 && bands.get(last).equals(band)) {
+					minutes.set(last, minutes.get(last) + m);
+				} else {
+					bands.add(band);
+					minutes.add(m);
+				}
+				prev = band;
+			}
+		}
+
+		List<int[]> spans = new ArrayList<>();
+		int at = 0;
+		for (int m : minutes) {
+			spans.add(new int[] {at, at + m});
+			at += m;
+		}
+		List<PowerUsageResponseDto.TouWindow> out = new ArrayList<>();
+		int first = 0;
+		int lastIdx = bands.size() - 1;
+		boolean wrap = lastIdx > 0 && bands.get(0).equals(bands.get(lastIdx));
+		if (wrap) {
+			first = 1;
+		}
+		for (int i = first; i <= lastIdx; i++) {
+			int from = spans.get(i)[0];
+			int to = wrap && i == lastIdx ? spans.get(0)[1] : spans.get(i)[1];
+			out.add(new PowerUsageResponseDto.TouWindow(bands.get(i), hhmm(from), hhmm(to)));
+		}
+		return out;
+	}
+
+	private static String hhmm(int minuteOfDay) {
+		return String.format("%02d:%02d", minuteOfDay / 60, minuteOfDay % 60);
 	}
 
 	// category of a grid meter; unknown / SOLAR-marked grid meter -> OTHER
@@ -759,7 +951,7 @@ public class PowerUsageCalculator {
 		return new Window(day.atStartOfDay(), day.plusDays(1).atStartOfDay());
 	}
 
-	// grid + solar
+	// load (sub-meters, solar included)
 	private BigDecimal totalKwh(Map<LocalDateTime, HourUsage> hours, Window window) {
 		return sumKwh(hours, window, HourUsage::total);
 	}
