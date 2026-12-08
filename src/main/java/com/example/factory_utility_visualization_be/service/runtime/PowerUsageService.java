@@ -1,5 +1,6 @@
 package com.example.factory_utility_visualization_be.service.runtime;
 
+import com.example.factory_utility_visualization_be.dto.runtime.power.PowerCategoryReportDto;
 import com.example.factory_utility_visualization_be.dto.runtime.power.PowerUsageResponseDto;
 import com.example.factory_utility_visualization_be.exception.PowerUsageBadRequestException;
 import lombok.RequiredArgsConstructor;
@@ -46,6 +47,32 @@ public class PowerUsageService {
 		return periodEnd.plus(CLOSE_GRACE).isAfter(now)
 				? cacheService.getCurrent(usagePeriod, day)
 				: cacheService.getClosed(usagePeriod, day);
+	}
+
+	// longest range of the category report (closed days are cached in memory)
+	private static final int MAX_REPORT_DAYS = 120;
+
+	// Report view: by category over [from, to]; default the last 30 days.
+	public PowerCategoryReportDto getCategoryReport(String from, String to) {
+		LocalDateTime now = LocalDateTime.now(APP_ZONE);
+		LocalDate today = now.toLocalDate();
+
+		LocalDate last = parseDate(to, today);
+		LocalDate first = from == null || from.isBlank() ? last.minusDays(29) : parseDate(from, today);
+
+		if (first.isAfter(last)) {
+			throw new PowerUsageBadRequestException("from must not be after to");
+		}
+		if (first.isAfter(today)) {
+			throw new PowerUsageBadRequestException("from must not be in the future");
+		}
+		if (java.time.temporal.ChronoUnit.DAYS.between(first, last) + 1 > MAX_REPORT_DAYS) {
+			throw new PowerUsageBadRequestException("range must be at most " + MAX_REPORT_DAYS + " days");
+		}
+
+		return last.plusDays(1).atStartOfDay().plus(CLOSE_GRACE).isAfter(now)
+				? cacheService.getCategoryCurrent(first, last)
+				: cacheService.getCategoryClosed(first, last);
 	}
 
 	private LocalDate parseDate(String value, LocalDate today) {

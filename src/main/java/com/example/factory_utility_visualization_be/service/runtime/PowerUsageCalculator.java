@@ -1,5 +1,6 @@
 package com.example.factory_utility_visualization_be.service.runtime;
 
+import com.example.factory_utility_visualization_be.dto.runtime.power.PowerCategoryReportDto;
 import com.example.factory_utility_visualization_be.dto.runtime.power.PowerUsageResponseDto;
 import com.example.factory_utility_visualization_be.dto.runtime.power.PowerUsageResponseDto.DayTotal;
 import com.example.factory_utility_visualization_be.dto.runtime.power.PowerUsageResponseDto.Factory;
@@ -186,6 +187,113 @@ public class PowerUsageCalculator {
 				last7(hours, last7First),
 				priceMissing
 		);
+	}
+
+	/*
+	 * Report view: grid kWh / USD by use category over the days [from, to]
+	 * (to inclusive), capped at the last complete hour. Same meters and
+	 * categories as byPurpose; USD = each meter's hourly grid kWh priced by
+	 * the tariff band of that hour (same as supplyMix, without solar).
+	 * Averages / day are over the days that have grid kWh.
+	 */
+	@Transactional(readOnly = true)
+	public PowerCategoryReportDto categoryReport(LocalDate from, LocalDate to) {
+		LocalDateTime lastFullHour = LocalDateTime.now(APP_ZONE).truncatedTo(ChronoUnit.HOURS);
+		LocalDateTime end = min(to.plusDays(1).atStartOfDay(), lastFullHour);
+		Window window = new Window(from.atStartOfDay(), max(from.atStartOfDay(), end));
+
+		Map<LocalDateTime, HourUsage> hours = loadHours(window.from(), window.to());
+		Optional<Pricing> pricing = pricingService.load();
+
+		Map<ElectricBoxCategoryService.Category, BigDecimal> kwhBy =
+				new EnumMap<>(ElectricBoxCategoryService.Category.class);
+		Map<ElectricBoxCategoryService.Category, BigDecimal> usdBy =
+				new EnumMap<>(ElectricBoxCategoryService.Category.class);
+		Map<ElectricBoxCategoryService.Category, java.util.Set<MeterKey>> metersBy =
+				new EnumMap<>(ElectricBoxCategoryService.Category.class);
+		java.util.Set<LocalDate> daysWithData = new java.util.HashSet<>();
+		boolean priceMissing = false;
+
+		for (Map.Entry<LocalDateTime, HourUsage> entry : hours.entrySet()) {
+			LocalDateTime hourAt = entry.getKey();
+			if (!window.contains(hourAt)) {
+				continue;
+			}
+
+			HourUsage usage = entry.getValue();
+			if (usage.grid.signum() != 0) {
+				daysWithData.add(hourAt.toLocalDate());
+			}
+
+			List<TouShare> shares = pricing.map(p -> p.shares(hourAt)).orElse(List.of());
+			if (shares.isEmpty() && usage.grid.signum() != 0) {
+				priceMissing = true;
+			}
+
+			for (Map.Entry<MeterKey, BigDecimal> meter : usage.gridByMeter.entrySet()) {
+				ElectricBoxCategoryService.Category category = categoryOf(meter.getKey());
+				BigDecimal value = meter.getValue();
+
+				kwhBy.merge(category, value, BigDecimal::add);
+				if (value.signum() != 0) {
+					metersBy.computeIfAbsent(category, key -> new java.util.HashSet<>()).add(meter.getKey());
+				}
+
+				for (TouShare share : shares) {
+					usdBy.merge(category, pricing.get().gridUsd(value, share), BigDecimal::add);
+				}
+			}
+		}
+
+		BigDecimal totalKwh = sum(kwhBy.values().stream().toList());
+		BigDecimal totalUsd = usdBy.isEmpty() ? null : sum(usdBy.values().stream().toList());
+		int dataDays = daysWithData.size();
+
+		List<PowerCategoryReportDto.Category> categories = new ArrayList<>();
+		for (ElectricBoxCategoryService.Category category : ElectricBoxCategoryService.Category.values()) {
+			if (category == ElectricBoxCategoryService.Category.SOLAR) {
+				continue;
+			}
+
+			BigDecimal kwh = kwhBy.getOrDefault(category, BigDecimal.ZERO);
+			BigDecimal usd = usdBy.get(category);
+
+			categories.add(new PowerCategoryReportDto.Category(
+					category.name(),
+					category.label(),
+					kwh(kwh),
+					sharePct(kwh, totalKwh),
+					usd == null ? null : usd(usd),
+					usd == null ? null : sharePct(usd, totalUsd),
+					perDay(kwh, dataDays, 1),
+					usd == null ? null : perDay(usd, dataDays, 2),
+					metersBy.getOrDefault(category, java.util.Set.of()).size()
+			));
+		}
+
+		long started = window.hours() <= 0
+				? 0
+				: ChronoUnit.DAYS.between(from, window.to().minusNanos(1).toLocalDate()) + 1;
+
+		return new PowerCategoryReportDto(
+				from.toString(),
+				to.toString(),
+				formatTs(window.to()),
+				(int) started,
+				dataDays,
+				kwh(totalKwh),
+				totalUsd == null ? null : usd(totalUsd),
+				perDay(totalKwh, dataDays, 1),
+				totalUsd == null ? null : perDay(totalUsd, dataDays, 2),
+				categoryService.configured(),
+				priceMissing,
+				categories
+		);
+	}
+
+	// null when no day has data
+	private BigDecimal perDay(BigDecimal value, int days, int scale) {
+		return days <= 0 ? null : value.divide(BigDecimal.valueOf(days), scale, RoundingMode.HALF_UP);
 	}
 
 	// ---------------------------------------------------------------------

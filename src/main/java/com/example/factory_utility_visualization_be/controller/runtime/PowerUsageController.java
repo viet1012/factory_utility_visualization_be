@@ -1,5 +1,6 @@
 package com.example.factory_utility_visualization_be.controller.runtime;
 
+import com.example.factory_utility_visualization_be.dto.runtime.power.PowerCategoryReportDto;
 import com.example.factory_utility_visualization_be.dto.runtime.power.PowerUsageResponseDto;
 import com.example.factory_utility_visualization_be.service.runtime.PowerUsageService;
 import lombok.RequiredArgsConstructor;
@@ -25,5 +26,15 @@ public class PowerUsageController {
 			@RequestParam(required = false, defaultValue = "day") String period // day|week|month
 	) {
 		return ResponseEntity.ok(service.getPowerUsage(date, period));
+	}
+
+	// Monitoring > Electricity "Report": grid kWh / USD by use category.
+	//	http://localhost:9999/api/utility/power-usage/category-report?from=2026-10-21&to=2026-11-20
+	@GetMapping("/power-usage/category-report")
+	public ResponseEntity<PowerCategoryReportDto> categoryReport(
+			@RequestParam(required = false) String from, // yyyy-MM-dd, default to - 29 days
+			@RequestParam(required = false) String to    // yyyy-MM-dd inclusive, default today
+	) {
+		return ResponseEntity.ok(service.getCategoryReport(from, to));
 	}
 }
