@@ -124,7 +124,9 @@ public record PowerUsageResponseDto(
 			String costCenter,
 			BigDecimal kwh,
 			BigDecimal prevKwh,
-			BigDecimal changePct
+			BigDecimal changePct,
+			// same as Purpose.hourOfDay, this meter only (drill-down of an hour)
+			List<BigDecimal> hourOfDay
 	) {}
 
 	// band: HIGH_PEAK | NORMAL | LOW_PEAK | SOLAR

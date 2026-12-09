@@ -742,7 +742,8 @@ public class PowerUsageCalculator {
 									info.map(ElectricBoxCategoryService.BoxCategory::costCenter).orElse(null),
 									kwh(s.current),
 									kwh(s.previous),
-									changePct(s.current, s.previous)
+									changePct(s.current, s.previous),
+									hourOfDay(List.of(m), sums)
 							);
 						})
 						.toList();
