@@ -18,6 +18,7 @@ import com.example.factory_utility_visualization_be.dto.overview.abnormal_signal
 import com.example.factory_utility_visualization_be.dto.overview.abnormal_signal.UtilityAlertSignalDetailDto;
 import com.example.factory_utility_visualization_be.dto.overview.abnormal_signal.UtilitySignalEvaluation;
 import com.example.factory_utility_visualization_be.dto.overview.abnormal_signal.UtilitySignalHealthHourlyBucketDto;
+import com.example.factory_utility_visualization_be.dto.overview.abnormal_signal.UtilitySignalHealthIncidentDto;
 import com.example.factory_utility_visualization_be.model.F2UtilityAlertMaster;
 import com.example.factory_utility_visualization_be.repository.overview.abnormal_signal.UtilityAlertMasterRepository;
 import com.example.factory_utility_visualization_be.repository.overview.abnormal_signal.UtilitySignalHealthHistoryRepository;
@@ -56,6 +57,80 @@ public class UtilitySignalHealthHistoryService {
 			String boxDeviceId,
 			String status
 	) {
+		String normalizedStatus = blankToNull(status);
+
+		return evaluateBuckets(from, to, fac, cate, scadaId, boxDeviceId).entrySet().stream()
+				.map(entry -> summarizeBucket(entry.getKey(), entry.getValue(), normalizedStatus))
+				.toList();
+	}
+
+	/**
+	 * Các khoảng lỗi liên tục theo từng thanh ghi: mốc giờ liền nhau cùng loại lỗi
+	 * (rule type + mô tả) được gộp lại. Đang lỗi trước, rồi mới nhất trước.
+	 */
+	@Transactional(readOnly = true)
+	public List<UtilitySignalHealthIncidentDto> getIncidents(
+			LocalDateTime from,
+			LocalDateTime to,
+			String fac,
+			String cate,
+			String scadaId,
+			String boxDeviceId,
+			String ruleType
+	) {
+		String normalizedRule = blankToNull(ruleType);
+		Map<LocalDateTime, List<UtilitySignalEvaluation>> buckets =
+				evaluateBuckets(from, to, fac, cate, scadaId, boxDeviceId);
+
+		LocalDateTime lastBucket = buckets.keySet().stream()
+				.max(LocalDateTime::compareTo)
+				.orElse(null);
+
+		Map<IncidentKey, OpenIncident> open = new LinkedHashMap<>();
+		List<UtilitySignalHealthIncidentDto> result = new java.util.ArrayList<>();
+
+		buckets.entrySet().stream()
+				.sorted(Map.Entry.comparingByKey())
+				.forEach(entry -> {
+					LocalDateTime at = entry.getKey();
+					for (UtilitySignalEvaluation e : entry.getValue()) {
+						if (normalizedRule != null && !normalizedRule.equalsIgnoreCase(e.ruleType())) {
+							continue;
+						}
+						IncidentKey key = new IncidentKey(
+								key(e.boxDeviceId()), key(e.plcAddress()),
+								key(e.ruleType()), e.description());
+						OpenIncident current = open.get(key);
+						if (current != null && current.endAt.equals(at)) {
+							current.extend(e, at);
+						} else {
+							if (current != null) {
+								result.add(current.toDto(lastBucket));
+							}
+							open.put(key, new OpenIncident(e, at));
+						}
+					}
+				});
+		open.values().forEach(incident -> result.add(incident.toDto(lastBucket)));
+
+		result.sort(java.util.Comparator
+				.comparing(UtilitySignalHealthIncidentDto::ongoing).reversed()
+				.thenComparing(UtilitySignalHealthIncidentDto::startAt,
+						java.util.Comparator.reverseOrder())
+				.thenComparing(dto -> String.valueOf(dto.boxDeviceId()))
+				.thenComparing(dto -> String.valueOf(dto.plcAddress())));
+		return result;
+	}
+
+	/** Đánh giá mọi signal tại từng mốc giờ; chỉ giữ các signal đang báo lỗi. */
+	private Map<LocalDateTime, List<UtilitySignalEvaluation>> evaluateBuckets(
+			LocalDateTime from,
+			LocalDateTime to,
+			String fac,
+			String cate,
+			String scadaId,
+			String boxDeviceId
+	) {
 		if (from == null || to == null || !from.isBefore(to)) {
 			throw new IllegalArgumentException("from must be before to");
 		}
@@ -67,7 +142,6 @@ public class UtilitySignalHealthHistoryService {
 		String normalizedCate = blankToNull(cate);
 		String normalizedScadaId = blankToNull(scadaId);
 		String normalizedBoxDeviceId = blankToNull(boxDeviceId);
-		String normalizedStatus = blankToNull(status);
 
 		List<F2UtilityAlertMaster> activeRules = alertMasterRepository.findByIsActiveTrueOrderByIdAsc();
 		Map<String, List<F2UtilityAlertMaster>> rulesByParameter = activeRules.stream()
@@ -127,28 +201,24 @@ public class UtilitySignalHealthHistoryService {
 						Collectors.toList()
 				));
 
-		return byBucket.entrySet().stream()
-				.map(entry -> summarizeBucket(
-						entry.getKey(), entry.getValue(), rulesByParameter,
-						historicalWindowStats, powerStates, normalizedStatus))
-				.toList();
-	}
-
-	private UtilitySignalHealthHourlyBucketDto summarizeBucket(
-			LocalDateTime bucketTime,
-			List<UtilitySignalHealthHistoryProjection> snapshots,
-			Map<String, List<F2UtilityAlertMaster>> rulesByParameter,
-			Map<WindowStatsKey, UtilitySignalWindowStats> historicalWindowStats,
-			Map<PowerKey, UtilityPowerState> powerStates,
-			String statusFilter
-	) {
-		List<UtilitySignalEvaluation> evaluations = snapshots.stream()
+		Map<LocalDateTime, List<UtilitySignalEvaluation>> result = new LinkedHashMap<>();
+		byBucket.forEach((bucketAt, rows) -> result.put(bucketAt, rows.stream()
 				.filter(row -> row.getParaId() != null)
 				.map(row -> evaluate(row, rulesByParameter, historicalWindowStats,
 						powerStates.getOrDefault(
 								new PowerKey(key(row.getBoxDeviceId()), row.getPickAt()),
 								UtilityPowerState.UNKNOWN)))
 				.filter(UtilitySignalEvaluation::alert)
+				.toList()));
+		return result;
+	}
+
+	private UtilitySignalHealthHourlyBucketDto summarizeBucket(
+			LocalDateTime bucketTime,
+			List<UtilitySignalEvaluation> alerting,
+			String statusFilter
+	) {
+		List<UtilitySignalEvaluation> evaluations = alerting.stream()
 				.filter(result -> statusFilter == null || statusFilter.equalsIgnoreCase(result.status()))
 				.toList();
 
@@ -307,6 +377,50 @@ public class UtilitySignalHealthHistoryService {
 
 	private String key(String value) {
 		return value == null ? "" : value.trim().toUpperCase(Locale.ROOT);
+	}
+
+	private record IncidentKey(
+			String boxDeviceId,
+			String plcAddress,
+			String ruleType,
+			String description
+	) {
+	}
+
+	/** Khoảng lỗi đang mở khi duyệt các mốc giờ theo thứ tự. */
+	private static final class OpenIncident {
+		private final UtilitySignalEvaluation first;
+		private final LocalDateTime startAt;
+		private UtilitySignalEvaluation last;
+		private LocalDateTime lastAt;
+		private LocalDateTime endAt;
+		private long hours;
+
+		OpenIncident(UtilitySignalEvaluation evaluation, LocalDateTime at) {
+			this.first = evaluation;
+			this.startAt = at;
+			this.last = evaluation;
+			this.lastAt = at;
+			this.endAt = at.plusHours(1);
+			this.hours = 1;
+		}
+
+		void extend(UtilitySignalEvaluation evaluation, LocalDateTime at) {
+			this.last = evaluation;
+			this.lastAt = at;
+			this.endAt = at.plusHours(1);
+			this.hours++;
+		}
+
+		UtilitySignalHealthIncidentDto toDto(LocalDateTime lastBucket) {
+			return new UtilitySignalHealthIncidentDto(
+					first.fac(), first.cate(), first.scadaId(), first.boxDeviceId(),
+					first.plcAddress(), first.signalName(), first.unit(),
+					first.ruleType(), first.alertLevel(), first.status(), first.description(),
+					startAt, endAt, hours,
+					lastBucket != null && lastBucket.equals(lastAt),
+					last.currentValue(), last.recordedAt());
+		}
 	}
 
 	private record DescriptionKey(String parameterCode, String ruleType, String description) {
