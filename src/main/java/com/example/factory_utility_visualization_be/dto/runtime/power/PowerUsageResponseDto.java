@@ -98,11 +98,18 @@ public record PowerUsageResponseDto(
 	// grid kWh by band = load minus the solar of its fac in that hour (same
 	// grid as the Bill period view: max(load - solar, 0) per fac x hour; the
 	// fac's solar is spread over its meters by their kWh); solar = that part
+	//
+	// allNormal / allHighPeak / allLowPeak = WHOLE load (grid + solar) by band,
+	// split the same way (hour fractions); they add up to the kWh of the
+	// priced hours and match hourOfDay (charts), unlike the grid-only fields
 	public record BandKwh(
 			BigDecimal normal,
 			BigDecimal highPeak,
 			BigDecimal lowPeak,
-			BigDecimal solar
+			BigDecimal solar,
+			BigDecimal allNormal,
+			BigDecimal allHighPeak,
+			BigDecimal allLowPeak
 	) {}
 
 	public record PurposeFactory(

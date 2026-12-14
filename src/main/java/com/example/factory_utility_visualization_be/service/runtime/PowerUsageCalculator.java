@@ -128,6 +128,10 @@ public class PowerUsageCalculator {
 		private final BigDecimal[] hourOfDay = new BigDecimal[HOURS_PER_DAY];
 		private final Map<TouTariffService.TouBand, BigDecimal> bands =
 				new EnumMap<>(TouTariffService.TouBand.class);
+		// current period: whole load (grid + solar) by tariff band, so it
+		// matches hourOfDay (see BandKwh.allNormal ...)
+		private final Map<TouTariffService.TouBand, BigDecimal> bandsAll =
+				new EnumMap<>(TouTariffService.TouBand.class);
 		// current period: solar part of this meter's load (see BandKwh)
 		private BigDecimal solar = BigDecimal.ZERO;
 
@@ -680,6 +684,7 @@ public class PowerUsageCalculator {
 					s.solar = s.solar.add(solarPart);
 					for (TouShare share : shares) {
 						s.bands.merge(share.band(), gridPart.multiply(share.fraction()), BigDecimal::add);
+						s.bandsAll.merge(share.band(), value.multiply(share.fraction()), BigDecimal::add);
 					}
 				}
 				if (inPrevious) {
@@ -787,7 +792,17 @@ public class PowerUsageCalculator {
 				bandKwh(meters, sums, TouTariffService.TouBand.NORMAL),
 				bandKwh(meters, sums, TouTariffService.TouBand.HIGH_PEAK),
 				bandKwh(meters, sums, TouTariffService.TouBand.LOW_PEAK),
-				kwh(sum(meters.stream().map(m -> sums.get(m).solar).toList())));
+				kwh(sum(meters.stream().map(m -> sums.get(m).solar).toList())),
+				bandAllKwh(meters, sums, TouTariffService.TouBand.NORMAL),
+				bandAllKwh(meters, sums, TouTariffService.TouBand.HIGH_PEAK),
+				bandAllKwh(meters, sums, TouTariffService.TouBand.LOW_PEAK));
+	}
+
+	private BigDecimal bandAllKwh(
+			List<MeterKey> meters, Map<MeterKey, MeterSums> sums, TouTariffService.TouBand band) {
+		return kwh(sum(meters.stream()
+				.map(m -> sums.get(m).bandsAll.getOrDefault(band, BigDecimal.ZERO))
+				.toList()));
 	}
 
 	// per fac of one hour: share of each grid meter's load covered by the
